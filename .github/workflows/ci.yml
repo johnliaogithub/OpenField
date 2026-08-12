@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpp-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: pip install cmake ninja pybind11
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DOPENFIELD_BUILD_TESTS=ON
+          -DOPENFIELD_ENABLE_SANITIZERS=ON
+          -DCMAKE_BUILD_TYPE=Debug
+          -Dpybind11_DIR=$(python -c "import pybind11; print(pybind11.get_cmake_dir())")
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  python-tests:
+    runs-on: ubuntu-latest
+    needs: cpp-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package + dev/render extras
+        run: pip install -e ".[dev,render]"
+      - name: Ruff
+        run: ruff check openfield scripts tests
+      - name: Pytest
+        run: pytest

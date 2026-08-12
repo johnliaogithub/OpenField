@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 from openfield._openfield_core import Echelon
+from openfield.agents import deterministic_seed
 from openfield.env import OpenFieldParallelEnv
 from openfield.policies.heuristic.century_fsm import CenturionPolicy
 from openfield.policies.heuristic.legion_fsm import GeneralPolicy
@@ -47,7 +48,7 @@ def _policies_for(env: OpenFieldParallelEnv) -> dict:
                 engage_distance=config.policy.engage_distance,
                 max_pursuit_distance=config.policy.max_pursuit_distance,
                 aggression=config.policy.aggression,
-                seed=abs(hash(agent)) % (2**31),
+                seed=deterministic_seed(agent),
             )
     return policies
 

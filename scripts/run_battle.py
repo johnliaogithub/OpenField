@@ -16,6 +16,7 @@ import argparse
 from pathlib import Path
 
 from openfield._openfield_core import Echelon, SoldierState
+from openfield.agents import deterministic_seed
 from openfield.env import OpenFieldParallelEnv
 from openfield.policies.heuristic.century_fsm import CenturionPolicy
 from openfield.policies.heuristic.legion_fsm import GeneralPolicy
@@ -55,7 +56,7 @@ def build_policies(env: OpenFieldParallelEnv, spec: ScenarioSpec) -> dict:
                 engage_distance=config.policy.engage_distance,
                 max_pursuit_distance=config.policy.max_pursuit_distance,
                 aggression=config.policy.aggression,
-                seed=abs(hash(agent)) % (2**31),
+                seed=deterministic_seed(agent),
             )
     return policies
 
@@ -107,7 +108,7 @@ def run_gif(env: OpenFieldParallelEnv, policies: dict) -> None:
         actions = {agent: policies[agent].act(agent, observations[agent]) for agent in env.agents}
         observations, _rewards, _terminations, _truncations, _infos = env.step(actions)
         steps += 1
-        frames.append(render_frame(env.world, **render_kwargs))
+        frames.append(render_frame(env.world, events=env.last_step_events, **render_kwargs))
 
     frames[0].save(
         out_dir / "battle.gif",
@@ -129,17 +130,22 @@ def run_live(
     from openfield.rendering.live_viewer import LiveViewer
 
     observations, _infos = env.reset(seed=1)
-    viewer = LiveViewer(env.world, faction_names=list(faction_names) if faction_names else None)
+    viewer = LiveViewer(
+        env.world,
+        faction_names=list(faction_names) if faction_names else None,
+        dt=env.dt,
+        ticks_per_step=env.ticks_per_step,
+    )
     steps = 0
 
-    def advance() -> bool:
+    def advance() -> tuple[bool, list]:
         nonlocal observations, steps
         if not env.agents:
-            return False
+            return False, []
         actions = {agent: policies[agent].act(agent, observations[agent]) for agent in env.agents}
         observations, _rewards, _terminations, _truncations, _infos = env.step(actions)
         steps += 1
-        return True
+        return True, env.last_step_events
 
     viewer.run(advance)
     _print_summary(env, steps)

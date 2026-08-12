@@ -1,0 +1,13 @@
+build/
+_skbuild/
+dist/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.so
+*.pyd
+compile_commands.json
+.venv/
+docs/demo_output/

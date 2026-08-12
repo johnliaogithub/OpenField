@@ -1,0 +1,820 @@
+#include "openfield/world.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "openfield/combat.hpp"
+#include "openfield/morale.hpp"
+
+namespace openfield {
+
+namespace {
+
+// Within this distance a soldier is considered "in" its slot (Forming) rather
+// than still closing on it (Advancing). Tunable -- see docs/combat_formulas.md.
+constexpr float kFormingTolerance = 0.15f;
+constexpr float kArrivalEpsilon = 1e-4f;
+
+// Radius around a defender used to count nearby allies-of-attacker vs
+// allies-of-defender for the local numbers-advantage combat term.
+constexpr float kLocalSupportRadius = 5.0f;
+// Floor on the spatial grid's cell size, so combat queries stay correct even
+// before any SoldierClass with a real weapon range is registered.
+constexpr float kMinCombatCellSize = 3.0f;
+
+// Minimum center-to-center distance between two living soldiers. Below this,
+// stepSeparation pushes them apart -- a lightweight boids-style repulsion,
+// not rigid-body physics, but enough that soldiers can't stack on top of
+// each other or walk straight through an opposing line without any gap.
+// Comfortably smaller than typical file spacing (~1.0m) so soldiers holding
+// formation don't constantly jostle against their own neighbors.
+constexpr float kMinSoldierSeparation = 0.6f;
+
+// Fatigue rises while actively exerting (marching, fighting, throwing,
+// fleeing) and recovers while resting in formation (Forming). Recovery is
+// deliberately slower than the rise -- a soldier tires out faster than it
+// catches its breath. ~50s of continuous exertion reaches full fatigue;
+// Dead soldiers are untouched. See docs/combat_formulas.md.
+constexpr float kFatigueGainPerSecond = 0.02f;
+constexpr float kFatigueRecoveryPerSecond = 0.01f;
+
+// A candidate enemy within melee range is not a valid target if a living
+// ally of the attacker's own faction sits within this corridor half-width of
+// the straight line between them -- roughly a soldier's shoulder width, see
+// escapeBlockFraction and the occlusion check in stepCombat below.
+constexpr float kBodyHalfWidth = 0.35f;
+// How far from either endpoint of that line counts as "meaningfully
+// between" the two, rather than someone standing right next to the attacker
+// or defender.
+constexpr float kOcclusionEndMargin = 0.15f;
+
+// How far behind a soldier (roughly, in the direction it would flee) counts
+// toward "boxed in" for escapeBlockFraction. Wide enough to reach 2 ranks
+// behind even a Warband-style shallow, loosely-spaced formation (6 ranks at
+// 1.6 m spacing, see tribal_warband.yaml) -- a tighter radius tuned only
+// against a dense 8-rank Roman-style line barely ever saturated in practice
+// against the faction that actually needs to rout, making the whole
+// mechanism nearly invisible at real battle density. See
+// docs/combat_formulas.md for the before/after measurement.
+constexpr float kEscapeCheckRadius = 4.5f;
+// cos of the half-angle of the cone behind a soldier that counts as
+// "blocking its escape route" -- ~0.3 is roughly a 108-degree-wide cone.
+constexpr float kEscapeConeCosine = 0.3f;
+// This many living allies packed into that cone counts as fully cornered.
+constexpr float kEscapeFullBlockCount = 3.0f;
+// A fully cornered soldier needs this much less morale margin to rout --
+// i.e. its effective rout threshold drops to (1 - this) of the normal one.
+constexpr float kEscapeThresholdReduction = 0.75f;
+
+// Crowd drag: how far ahead of a moving soldier counts as "in the way".
+constexpr float kCrowdCheckRadius = 1.5f;
+// cos of the half-angle of the forward cone that counts as "in the way" --
+// ~0.5 is roughly a 120-degree-wide cone, wide enough to catch someone just
+// off to one side who'd still have to be shouldered past.
+constexpr float kCrowdConeCosine = 0.5f;
+// Fractional speed lost per living body found in that cone.
+constexpr float kCrowdDragPerNeighbor = 0.15f;
+// Even in a packed crowd, movement never fully stalls -- someone determined
+// enough (a soldier fleeing for its life) always makes *some* headway
+// squeezing through, just slowly, rather than the previous all-or-nothing
+// behavior (full-speed attempt each tick, shoved back by stepSeparation)
+// that could leave a soldier jammed in place for seconds at a time.
+constexpr float kCrowdDragMinSpeedFraction = 0.15f;
+
+bool isExertingState(SoldierState state) {
+  return state == SoldierState::Advancing || state == SoldierState::Melee ||
+         state == SoldierState::Throwing || state == SoldierState::Routing;
+}
+
+constexpr float kPi = 3.14159265358979323846f;
+
+// A deterministic push direction for two soldiers found to be exactly
+// coincident (delta has no direction to normalize). Both sides of the pair
+// compute this from the same (min id, max id) hash, then the higher-id
+// soldier flips it by pi -- so the pair always pushes apart along the same
+// line rather than depending on iteration order or, worse, both ending up
+// pushed the same way.
+Vec2 coincidentSeparationDirection(SoldierId a, SoldierId b) {
+  const SoldierId lo = std::min(a, b);
+  const SoldierId hi = std::max(a, b);
+  const uint32_t hash = (lo * 2654435761u) ^ (hi * 40503u);
+  float angle = static_cast<float>(hash % 360u) * (kPi / 180.0f);
+  if (a > b) angle += kPi;
+  return {std::cos(angle), std::sin(angle)};
+}
+
+bool isPositional(OrderType type) {
+  return type == OrderType::MoveTo || type == OrderType::Engage || type == OrderType::Retreat ||
+         type == OrderType::Face;
+}
+
+float formationSpeedMultiplier(FormationType type) {
+  switch (type) {
+    case FormationType::Column:
+      return 1.15f;  // marching order, faster
+    case FormationType::Testudo:
+      return 0.45f;  // tight and slow
+    case FormationType::Line:
+    default:
+      return 1.0f;
+  }
+}
+
+float fatiguePenalty(float fatigue) {
+  return 1.0f - 0.5f * std::clamp(fatigue, 0.0f, 1.0f);  // up to 50% slower when exhausted
+}
+
+}  // namespace
+
+World::World(uint64_t seed) : rng_(seed) {}
+
+FactionId World::addFaction() {
+  const FactionId id = static_cast<FactionId>(factions_.size());
+  factions_.push_back(Faction{id, kInvalidUnit});
+  return id;
+}
+
+UnitId World::addUnit(FactionId factionId, Echelon echelon, UnitId parent) {
+  const UnitId id = static_cast<UnitId>(units_.size());
+  Unit unit;
+  unit.id = id;
+  unit.factionId = factionId;
+  unit.echelon = echelon;
+  unit.parent = parent;
+  units_.push_back(unit);
+
+  if (parent == kInvalidUnit) {
+    factions_.at(factionId).topUnit = id;
+  } else {
+    units_.at(parent).children.push_back(id);
+  }
+  return id;
+}
+
+SoldierId World::addSoldier(UnitId centuryUnit, Vec2 position, float facing, uint16_t soldierClassId) {
+  const SoldierId id = static_cast<SoldierId>(soldiers_.size());
+  const SoldierClass& soldierClass = soldierClasses_.at(soldierClassId);
+
+  Soldier soldier;
+  soldier.id = id;
+  soldier.parentUnit = centuryUnit;
+  soldier.soldierClassId = soldierClassId;
+  soldier.position = position;
+  soldier.facing = facing;
+  soldier.hp = soldierClass.maxHp;
+  soldier.maxHp = soldierClass.maxHp;
+  soldiers_.push_back(soldier);
+
+  units_.at(centuryUnit).soldiers.push_back(id);
+  return id;
+}
+
+uint16_t World::registerSoldierClass(SoldierClass soldierClass) {
+  soldierClasses_.push_back(soldierClass);
+  return static_cast<uint16_t>(soldierClasses_.size() - 1);
+}
+
+void World::setFormation(UnitId unitId, FormationType type, int ranks, int files, float rankSpacing,
+                          float fileSpacing, Vec2 anchor, float facing) {
+  Unit& unit = units_.at(unitId);
+  unit.formation.type = type;
+  unit.formation.ranks = ranks;
+  unit.formation.files = files;
+  unit.formation.rankSpacing = rankSpacing;
+  unit.formation.fileSpacing = fileSpacing;
+  unit.formation.anchor = anchor;
+  unit.formation.facing = facing;
+
+  const std::size_t slotCount = static_cast<std::size_t>(ranks) * static_cast<std::size_t>(files);
+  unit.formation.slotToSoldier.assign(slotCount, kInvalidSoldier);
+
+  for (std::size_t i = 0; i < unit.soldiers.size() && i < slotCount; ++i) {
+    const auto [rank, file] = rankFileForIndex(static_cast<int>(i), files);
+    unit.formation.slotToSoldier[static_cast<std::size_t>(rank) * files + file] = unit.soldiers[i];
+    Soldier& soldier = soldiers_.at(unit.soldiers[i]);
+    soldier.rank = rank;
+    soldier.file = file;
+  }
+}
+
+void World::snapToFormationSlots(UnitId unitId) {
+  Unit& unit = units_.at(unitId);
+  for (SoldierId id : unit.soldiers) {
+    Soldier& soldier = soldiers_.at(id);
+    soldier.position = unit.formation.slotWorldPosition(soldier.rank, soldier.file);
+    soldier.facing = unit.formation.facing;
+  }
+}
+
+void World::collapseFileRankGap(UnitId unitId, int deadRank, int deadFile) {
+  Formation& formation = units_.at(unitId).formation;
+  const int ranks = formation.ranks;
+  const int files = formation.files;
+  if (formation.slotToSoldier.empty() || deadFile < 0 || deadFile >= files) return;
+
+  // Shift every soldier behind the gap forward one rank within this file.
+  // Relabeling only: soldier.position is never touched here, only the
+  // formation-slot bookkeeping (soldier.rank + slotToSoldier) that
+  // stepMovement consults when someone next heads back to its formation
+  // slot -- see World::stepMovement and Formation::slotWorldPosition.
+  for (int rank = deadRank; rank < ranks - 1; ++rank) {
+    const std::size_t fromIdx = static_cast<std::size_t>(rank + 1) * files + deadFile;
+    const std::size_t toIdx = static_cast<std::size_t>(rank) * files + deadFile;
+    const SoldierId promoted = formation.slotToSoldier[fromIdx];
+    formation.slotToSoldier[toIdx] = promoted;
+    if (promoted != kInvalidSoldier) soldiers_.at(promoted).rank = rank;
+  }
+  formation.slotToSoldier[static_cast<std::size_t>(ranks - 1) * files + deadFile] = kInvalidSoldier;
+}
+
+void World::setCommandedEchelons(std::vector<Echelon> echelons) { commandedEchelons_ = std::move(echelons); }
+
+bool World::isCommanded(Echelon echelon) const {
+  return std::find(commandedEchelons_.begin(), commandedEchelons_.end(), echelon) != commandedEchelons_.end();
+}
+
+std::vector<bool> World::applyStepInputs(const std::vector<UnitStepInput>& inputs) {
+  std::vector<bool> explicitlyAddressed(units_.size(), false);
+  for (const UnitStepInput& input : inputs) {
+    if (input.ownOrder.has_value()) {
+      units_.at(input.unit).currentOrder = *input.ownOrder;
+    }
+    for (const auto& [childId, order] : input.childDirectives) {
+      units_.at(childId).receivedOrder = order;
+      explicitlyAddressed[childId] = true;
+    }
+  }
+  return explicitlyAddressed;
+}
+
+void World::propagateOrders(const std::vector<bool>& explicitlyAddressed) {
+  // Forward creation order is guaranteed parent-before-child (a unit cannot
+  // be created before its parent exists), so by the time we reach a child
+  // here, its parent's currentOrder for this tick is already final --
+  // whether the parent is commanded (set by applyStepInputs above) or itself
+  // derived earlier in this same loop.
+  //
+  // A unit explicitlyAddressed this tick (a commanded superior issued it a
+  // childDirective) already has the precise receivedOrder that superior
+  // intended -- skip re-deriving it here. Everyone else's receivedOrder is
+  // derived from its parent, regardless of whether the unit itself is
+  // commanded: a commanded unit sitting several non-commanded (pass-through)
+  // layers below the nearest commanded ancestor -- e.g. Century under a
+  // non-commanded Cohort under Legion -- still needs to see what its chain
+  // of superiors is doing, and nothing else in the engine sets it in that
+  // case. currentOrder is only derived (overwritten) for non-commanded
+  // units; a commanded unit's currentOrder was already set correctly by
+  // applyStepInputs from its own action.
+  for (Unit& child : units_) {
+    if (child.parent == kInvalidUnit) continue;  // Legion root: no superior in v1
+
+    if (explicitlyAddressed[child.id]) {
+      if (!isCommanded(child.echelon)) {
+        child.currentOrder = child.receivedOrder;  // non-commanded: just adopt what it was precisely told
+      }
+      continue;
+    }
+
+    const Unit& parent = units_.at(child.parent);
+    UnitOrder derived = parent.currentOrder;
+    if (isPositional(parent.currentOrder.type)) {
+      const auto it = std::find(parent.children.begin(), parent.children.end(), child.id);
+      const int indexInParent = static_cast<int>(std::distance(parent.children.begin(), it));
+      const auto [rank, file] = rankFileForIndex(indexInParent, std::max(1, parent.formation.files));
+      const Vec2 offset = parent.formation.slotOffset(rank, file);
+      derived.targetPosition = parent.currentOrder.targetPosition + rotate(offset, parent.currentOrder.targetFacing);
+      derived.targetFacing = parent.currentOrder.targetFacing;
+    }
+    child.receivedOrder = derived;
+
+    if (!isCommanded(child.echelon)) {
+      child.currentOrder = derived;
+    }
+  }
+}
+
+void World::stepCombat(float dt) {
+  tickEvents_.clear();
+
+  // Apply rank collapses queued by *last* tick's deaths now, before this
+  // tick's targeting runs -- see pendingRankCollapses_.
+  for (const auto& [unitId, rank, file] : pendingRankCollapses_) {
+    collapseFileRankGap(unitId, rank, file);
+  }
+  pendingRankCollapses_.clear();
+
+  float cellSize = kMinCombatCellSize;
+  for (const SoldierClass& soldierClass : soldierClasses_) {
+    cellSize = std::max({cellSize, soldierClass.meleeRange, soldierClass.missileRange});
+  }
+  combatGrid_.rebuild(soldiers_, cellSize);
+
+  for (Soldier& attacker : soldiers_) {
+    if (attacker.state == SoldierState::Dead) continue;
+    if (attacker.attackCooldown > 0.0f) {
+      attacker.attackCooldown = std::max(0.0f, attacker.attackCooldown - dt);
+    }
+    // Fleeing soldiers don't fight -- see stepMorale for the Routing transition
+    // and stepMovement for the flee behavior.
+    if (attacker.state == SoldierState::Routing) continue;
+
+    const Unit& attackerCentury = units_.at(attacker.parentUnit);
+    if (attackerCentury.currentOrder.type != OrderType::Engage) continue;
+
+    // Wavering (low morale, but not yet routing): won't start a *new*
+    // engagement, but an attack already underway (already Melee/Throwing
+    // going into this tick) is allowed to continue.
+    const bool alreadyEngaged = attacker.state == SoldierState::Melee || attacker.state == SoldierState::Throwing;
+    if (attacker.morale < kWaveringMoraleThreshold && !alreadyEngaged) continue;
+
+    const SoldierClass& attackerClass = soldierClasses_.at(attacker.soldierClassId);
+    const float searchRadius = std::max(attackerClass.meleeRange, attackerClass.hasMissile ? attackerClass.missileRange : 0.0f);
+
+    // A living ally of the attacker's own faction standing between it and a
+    // candidate blocks a *melee* engagement with that candidate -- a gladius
+    // can't reach past a comrade still standing there, whereas a missile
+    // throw arcs over, so this only applies within meleeRange. Purely
+    // geometric (distance to the attacker-candidate line), not a rank
+    // number: a rank-7 soldier whose actual neighbors are dead or gapped is
+    // just as able to fight as anyone standing at the front.
+    auto blockedByOwnAlly = [&](const Soldier& candidate) {
+      const Vec2 seg = candidate.position - attacker.position;
+      const float segLen = seg.length();
+      if (segLen < kArrivalEpsilon) return false;
+      const Vec2 segDir = seg * (1.0f / segLen);
+      bool blocked = false;
+      combatGrid_.forEachNear(attacker.position, [&](SoldierId allyId) {
+        if (blocked || allyId == attacker.id || allyId == candidate.id) return;
+        const Soldier& ally = soldiers_.at(allyId);
+        if (ally.state == SoldierState::Dead) return;
+        if (units_.at(ally.parentUnit).factionId != attackerCentury.factionId) return;
+        const Vec2 v = ally.position - attacker.position;
+        const float proj = v.dot(segDir);
+        if (proj <= kOcclusionEndMargin || proj >= segLen - kOcclusionEndMargin) return;
+        const Vec2 lateral = v - segDir * proj;
+        if (lateral.length() <= kBodyHalfWidth) blocked = true;
+      });
+      return blocked;
+    };
+
+    struct Candidate {
+      SoldierId id;
+      float distance;
+    };
+    std::vector<Candidate> candidates;
+    combatGrid_.forEachNear(attacker.position, [&](SoldierId candidateId) {
+      if (candidateId == attacker.id) return;
+      const Soldier& candidate = soldiers_.at(candidateId);
+      if (candidate.state == SoldierState::Dead) return;
+      if (units_.at(candidate.parentUnit).factionId == attackerCentury.factionId) return;  // not an enemy
+      // A routing (fleeing) enemy is only a valid *new* target if this
+      // soldier was already fighting it -- lets an ongoing fight (or a
+      // deliberate pursuit) finish, without letting some other, unrelated
+      // fleeing soldier that happens to jostle past re-lock this soldier
+      // into a fight it was never in, freezing it mid-advance. See
+      // docs/architecture.md.
+      if (candidate.state == SoldierState::Routing && candidateId != attacker.targetId) return;
+      const float distance = (candidate.position - attacker.position).length();
+      if (distance > searchRadius) return;
+      candidates.push_back({candidateId, distance});
+    });
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+
+    SoldierId nearestEnemy = kInvalidSoldier;
+    float nearestDistance = searchRadius;
+    for (const Candidate& c : candidates) {
+      const Soldier& candidate = soldiers_.at(c.id);
+      if (c.distance <= attackerClass.meleeRange && blockedByOwnAlly(candidate)) continue;
+      nearestEnemy = c.id;
+      nearestDistance = c.distance;
+      break;
+    }
+
+    attacker.targetId = nearestEnemy;
+    if (nearestEnemy == kInvalidSoldier) {
+      attacker.state = SoldierState::Advancing;  // nobody in range yet -- keep closing the distance
+      continue;
+    }
+
+    // Classify state from actual current range every tick, independent of
+    // cooldown, so a soldier who can't act *this* tick (still on cooldown)
+    // stays correctly marked Melee/Throwing rather than snapping back to
+    // Advancing -- see stepMovement, which only holds position for those two.
+    if (nearestDistance <= attackerClass.meleeRange) {
+      attacker.state = SoldierState::Melee;
+    } else if (attackerClass.hasMissile && !attacker.pilumThrown && nearestDistance <= attackerClass.missileRange) {
+      attacker.state = SoldierState::Throwing;
+    } else {
+      attacker.state = SoldierState::Advancing;  // found someone, but not yet close enough to act
+      continue;
+    }
+
+    if (attacker.attackCooldown > 0.0f) continue;
+
+    Soldier& defender = soldiers_.at(nearestEnemy);
+    const Unit& defenderUnit = units_.at(defender.parentUnit);
+    const SoldierClass& defenderClass = soldierClasses_.at(defender.soldierClassId);
+    const bool isMissile = attacker.state == SoldierState::Throwing;
+
+    int localAttackerAllies = 0;
+    int localDefenderAllies = 0;
+    combatGrid_.forEachNear(defender.position, [&](SoldierId candidateId) {
+      const Soldier& candidate = soldiers_.at(candidateId);
+      if (candidate.state == SoldierState::Dead) return;
+      if ((candidate.position - defender.position).length() > kLocalSupportRadius) return;
+      if (units_.at(candidate.parentUnit).factionId == attackerCentury.factionId) {
+        ++localAttackerAllies;
+      } else {
+        ++localDefenderAllies;
+      }
+    });
+
+    const AttackOutcome outcome = resolveAttack(attacker, attackerClass, defender, defenderClass, defenderUnit.formation.type,
+                                                 isMissile, localAttackerAllies, localDefenderAllies, rng_);
+
+    if (isMissile) attacker.pilumThrown = true;
+    attacker.attackCooldown = attackerClass.meleeCooldown;
+
+    if (outcome.hit) {
+      CombatEvent event;
+      event.attacker = attacker.id;
+      event.defender = defender.id;
+      event.damage = outcome.damage;
+      event.wasPilum = isMissile;
+      event.wasFlank = outcome.wasFlank;
+
+      defender.hp -= outcome.damage;
+      if (defender.hp <= 0.0f) {
+        defender.hp = 0.0f;
+        defender.state = SoldierState::Dead;
+        event.wasKill = true;
+        pendingRankCollapses_.push_back({defender.parentUnit, defender.rank, defender.file});
+      }
+      tickEvents_.push_back(event);
+    }
+  }
+}
+
+float World::crowdDragMultiplier(const Soldier& soldier, Vec2 moveDirection) const {
+  int blockers = 0;
+  combatGrid_.forEachNear(soldier.position, [&](SoldierId id) {
+    if (id == soldier.id) return;
+    const Soldier& other = soldiers_.at(id);
+    if (other.state == SoldierState::Dead) return;
+    const Vec2 offset = other.position - soldier.position;
+    const float distance = offset.length();
+    if (distance > kCrowdCheckRadius || distance < kArrivalEpsilon) return;
+    if (offset.dot(moveDirection) / distance <= kCrowdConeCosine) return;  // not roughly ahead
+    ++blockers;
+  });
+  return std::max(kCrowdDragMinSpeedFraction, 1.0f - kCrowdDragPerNeighbor * static_cast<float>(blockers));
+}
+
+float World::escapeBlockFraction(const Soldier& soldier) const {
+  // Approximate the direction the soldier would flee in: away from its
+  // current combat target if it has one (the actual threat it's facing),
+  // else straight behind its current facing.
+  Vec2 threatDirection = rotate(Vec2{1.0f, 0.0f}, soldier.facing);
+  if (soldier.targetId != kInvalidSoldier) {
+    const Soldier& threat = soldiers_.at(soldier.targetId);
+    if (threat.state != SoldierState::Dead) {
+      const Vec2 toThreat = threat.position - soldier.position;
+      if (toThreat.length() > kArrivalEpsilon) threatDirection = toThreat * (1.0f / toThreat.length());
+    }
+  }
+  const Vec2 escapeDirection = threatDirection * -1.0f;
+
+  const FactionId faction = units_.at(soldier.parentUnit).factionId;
+  int blockers = 0;
+  combatGrid_.forEachNear(soldier.position, [&](SoldierId id) {
+    if (id == soldier.id) return;
+    const Soldier& other = soldiers_.at(id);
+    if (other.state == SoldierState::Dead) return;
+    if (units_.at(other.parentUnit).factionId != faction) return;
+    const Vec2 offset = other.position - soldier.position;
+    const float distance = offset.length();
+    if (distance > kEscapeCheckRadius || distance < kArrivalEpsilon) return;
+    if (offset.dot(escapeDirection) / distance <= kEscapeConeCosine) return;  // not roughly behind
+    ++blockers;
+  });
+  return std::min(1.0f, static_cast<float>(blockers) / kEscapeFullBlockCount);
+}
+
+void World::stepMorale(float dt) {
+  // 1. Passive regen for everyone alive -- shocks below subtract from this,
+  //    so morale stays low only while shocks keep outpacing it.
+  for (Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+    soldier.morale = std::clamp(soldier.morale + kMoraleRegenPerSecond * dt, 0.0f, 1.0f);
+  }
+
+  // 2. Event-driven shocks from this tick's fresh combat events: the
+  //    defender feels the hit, and living allies near a kill feel the loss.
+  //    Reuses the same spatial grid combat just rebuilt this tick.
+  //
+  //    Ally-death shock is applied at most once per soldier per tick
+  //    (`allyDeathShocked`), regardless of how many kills happen nearby in
+  //    that same 0.2s tick: a dense formation puts dozens of soldiers within
+  //    kMoraleShockRadius of any given kill, and summing one full shock per
+  //    nearby kill let a handful of simultaneous deaths crash the morale of
+  //    everyone around them in a single tick -- not "witnessing a death
+  //    shakes you," but "witnessing N deaths in the same instant shakes you
+  //    N times as much," which doesn't hold up (fear from nearby danger
+  //    saturates; it doesn't sum linearly with headcount).
+  std::vector<bool> allyDeathShocked(soldiers_.size(), false);
+  for (const CombatEvent& event : tickEvents_) {
+    Soldier& defender = soldiers_.at(event.defender);
+    if (defender.state != SoldierState::Dead) {
+      const float fragility = soldierClasses_.at(defender.soldierClassId).moraleFragility;
+      defender.morale = std::clamp(defender.morale - kMoraleShockHitTaken * fragility, 0.0f, 1.0f);
+    }
+    if (!event.wasKill) continue;
+
+    const Vec2 fallenPosition = defender.position;
+    const FactionId fallenFaction = units_.at(defender.parentUnit).factionId;
+    combatGrid_.forEachNear(fallenPosition, [&](SoldierId id) {
+      if (allyDeathShocked[id]) return;
+      Soldier& nearby = soldiers_.at(id);
+      if (nearby.state == SoldierState::Dead) return;
+      if (units_.at(nearby.parentUnit).factionId != fallenFaction) return;  // only allies feel this
+      if ((nearby.position - fallenPosition).length() > kMoraleShockRadius) return;
+      allyDeathShocked[id] = true;
+      const float fragility = soldierClasses_.at(nearby.soldierClassId).moraleFragility;
+      nearby.morale = std::clamp(nearby.morale - kMoraleShockAllyDeath * fragility, 0.0f, 1.0f);
+    });
+  }
+
+  // 3. Panic spreads: soldiers already Routing as of the *start* of this
+  //    tick (before step 4 updates anyone) shock nearby allies a little.
+  //    Using last tick's Routing set rather than this tick's avoids a
+  //    same-tick cascade -- panic visibly takes a beat to spread, which also
+  //    keeps this an order-independent single pass. Same saturation fix as
+  //    ally-death above, and for the same reason: in a packed formation a
+  //    soldier can have a dozen already-routing neighbors within radius, and
+  //    summing a shock per neighbor turned "a few people started fleeing"
+  //    into "everyone within a few meters is instantly broken," collapsing
+  //    an entire multi-hundred-soldier line within a couple of ticks of the
+  //    first few routs rather than the gradual spread the mechanism intends.
+  std::vector<bool> allyRoutingShocked(soldiers_.size(), false);
+  for (const Soldier& routing : soldiers_) {
+    if (routing.state != SoldierState::Routing) continue;
+    const FactionId routingFaction = units_.at(routing.parentUnit).factionId;
+    combatGrid_.forEachNear(routing.position, [&](SoldierId id) {
+      if (id == routing.id || allyRoutingShocked[id]) return;
+      Soldier& nearby = soldiers_.at(id);
+      if (nearby.state == SoldierState::Dead || nearby.state == SoldierState::Routing) return;
+      if (units_.at(nearby.parentUnit).factionId != routingFaction) return;
+      if ((nearby.position - routing.position).length() > kMoraleShockRadius) return;
+      allyRoutingShocked[id] = true;
+      const float fragility = soldierClasses_.at(nearby.soldierClassId).moraleFragility;
+      nearby.morale = std::clamp(nearby.morale - kMoraleShockAllyRouting * fragility, 0.0f, 1.0f);
+    });
+  }
+
+  // 4. Per-soldier threshold transitions. A soldier tightly boxed in by its
+  //    own living allies in roughly the direction it would flee has nowhere
+  //    to actually run, so it needs to be more broken before it starts --
+  //    cornered troops keep fighting past the morale that would otherwise
+  //    rout them, since flight isn't a real option (see escapeBlockFraction).
+  //    Only gates the *transition into* Routing, not already-routing
+  //    soldiers -- otherwise a soldier could flicker in and out of Routing
+  //    as local crowd density shifts under it tick to tick.
+  for (Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+    if (soldier.morale < kRoutMoraleThreshold) {
+      const bool alreadyRouting = soldier.state == SoldierState::Routing;
+      const float blockFraction = alreadyRouting ? 0.0f : escapeBlockFraction(soldier);
+      const float effectiveThreshold = kRoutMoraleThreshold * (1.0f - kEscapeThresholdReduction * blockFraction);
+
+      if (soldier.morale < effectiveThreshold) {
+        if (!alreadyRouting) {
+          // Just starting to flee: capture where the danger was right now,
+          // once, rather than tracking it live for as long as the rout lasts.
+          // Fallback (no live target): assume facing still points roughly
+          // toward whatever spooked them, since they were likely just fighting.
+          soldier.fleeFromPosition = soldier.position + rotate(Vec2{1.0f, 0.0f}, soldier.facing);
+          if (soldier.targetId != kInvalidSoldier) {
+            const Soldier& threat = soldiers_.at(soldier.targetId);
+            if (threat.state != SoldierState::Dead) soldier.fleeFromPosition = threat.position;
+          }
+        }
+        soldier.state = SoldierState::Routing;
+      }
+    } else if (soldier.state == SoldierState::Routing && soldier.morale > kRallyMoraleThreshold &&
+               units_.at(soldier.parentUnit).state != UnitState::Broken) {
+      soldier.state = SoldierState::Forming;
+    }
+  }
+
+  // 5. Bottom-up Broken computation (Century is the only echelon with real
+  //    soldiers in v1) plus the extra morale penalty a Broken unit's
+  //    remaining soldiers feel. Broken is sticky -- v1 has no un-breaking.
+  for (Unit& unit : units_) {
+    if (unit.soldiers.empty()) continue;
+
+    if (unit.state != UnitState::Broken) {
+      int living = 0;
+      int routing = 0;
+      for (SoldierId id : unit.soldiers) {
+        const Soldier& soldier = soldiers_.at(id);
+        if (soldier.state == SoldierState::Dead) continue;
+        ++living;
+        if (soldier.state == SoldierState::Routing) ++routing;
+      }
+      if (living > 0 && static_cast<float>(routing) / static_cast<float>(living) > kBrokenRoutingFraction) {
+        unit.state = UnitState::Broken;
+      }
+    }
+
+    if (unit.state == UnitState::Broken) {
+      for (SoldierId id : unit.soldiers) {
+        Soldier& soldier = soldiers_.at(id);
+        if (soldier.state == SoldierState::Dead || soldier.state == SoldierState::Routing) continue;
+        soldier.morale = std::clamp(soldier.morale - kBrokenMoralePenaltyPerSecond * dt, 0.0f, 1.0f);
+      }
+    }
+  }
+}
+
+void World::stepMovement(float dt) {
+  for (Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+
+    if (soldier.state == SoldierState::Melee && soldier.targetId != kInvalidSoldier &&
+        soldiers_.at(soldier.targetId).state == SoldierState::Routing) {
+      // A soldier whose melee target has broken and is trying to flee isn't
+      // in a stable, mutual lock anymore -- it's a chase, and a real soldier
+      // steps forward after a fleeing opponent rather than standing rooted
+      // to the spot. Without this, a soldier stayed bit-for-bit frozen for
+      // as long as its (actively fleeing, but crowd-jammed -- see
+      // crowdDragMultiplier) target remained in range, which could be
+      // several real seconds, reading as a soldier stuck in place while
+      // enemies visibly ran past nearby. See docs/combat_formulas.md.
+      const Vec2 toTarget = soldiers_.at(soldier.targetId).position - soldier.position;
+      const float distance = toTarget.length();
+      if (distance > kArrivalEpsilon) {
+        const Vec2 moveDirection = toTarget * (1.0f / distance);
+        const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
+        const float speed = soldierClass.baseSpeed * fatiguePenalty(soldier.fatigue) *
+                             terrain_.at(soldier.position).moveCostMultiplier *
+                             crowdDragMultiplier(soldier, moveDirection);
+        const float advance = std::min(speed * dt, distance);
+        soldier.position = soldier.position + moveDirection * advance;
+        soldier.facing = std::atan2(moveDirection.y, moveDirection.x);
+      }
+      continue;
+    }
+
+    if (soldier.state == SoldierState::Melee || soldier.state == SoldierState::Throwing) {
+      continue;  // locked in combat range this tick -- hold ground rather than sliding toward the slot
+    }
+
+    if (soldier.state == SoldierState::Routing) {
+      // Flee away from fleeFromPosition -- captured once, when the rout
+      // began (see stepMorale), not re-derived from a live, possibly still-
+      // moving threat every tick. The soldier's own position still moves
+      // each tick, so the direction still self-corrects into a straight
+      // line radiating away from that fixed point; it just doesn't jitter
+      // with whatever the threat happens to be doing right now.
+      Vec2 fleeDirection = rotate(Vec2{-1.0f, 0.0f}, units_.at(soldier.parentUnit).currentOrder.targetFacing);
+      const Vec2 away = soldier.position - soldier.fleeFromPosition;
+      if (away.length() > kArrivalEpsilon) fleeDirection = away * (1.0f / away.length());
+
+      const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
+      const float speed = soldierClass.baseSpeed * terrain_.at(soldier.position).moveCostMultiplier *
+                           crowdDragMultiplier(soldier, fleeDirection);
+      soldier.position = soldier.position + fleeDirection * (speed * dt);
+      soldier.facing = std::atan2(fleeDirection.y, fleeDirection.x);
+      continue;
+    }
+
+    const Unit& century = units_.at(soldier.parentUnit);
+    Vec2 target = soldier.position;
+    if (isPositional(century.currentOrder.type)) {
+      target = century.currentOrder.targetPosition +
+               rotate(century.formation.slotOffset(soldier.rank, soldier.file), century.currentOrder.targetFacing);
+    }
+
+    const Vec2 toTarget = target - soldier.position;
+    const float distance = toTarget.length();
+
+    if (distance > kFormingTolerance) {
+      soldier.state = SoldierState::Advancing;
+      const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
+      const Vec2 moveDirection = distance > kArrivalEpsilon ? toTarget * (1.0f / distance) : Vec2{1.0f, 0.0f};
+      const float speed = soldierClass.baseSpeed * formationSpeedMultiplier(century.currentOrder.formationType) *
+                           fatiguePenalty(soldier.fatigue) * terrain_.at(soldier.position).moveCostMultiplier *
+                           crowdDragMultiplier(soldier, moveDirection);
+      const float advance = std::min(speed * dt, distance);
+      if (distance > kArrivalEpsilon) {
+        soldier.position = soldier.position + toTarget * (advance / distance);
+        soldier.facing = std::atan2(toTarget.y, toTarget.x);
+      }
+    } else {
+      soldier.state = SoldierState::Forming;
+      soldier.facing = century.currentOrder.targetFacing;
+    }
+  }
+}
+
+void World::stepFatigue(float dt) {
+  for (Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+    const float rate = isExertingState(soldier.state) ? kFatigueGainPerSecond : -kFatigueRecoveryPerSecond;
+    soldier.fatigue = std::clamp(soldier.fatigue + rate * dt, 0.0f, 1.0f);
+  }
+}
+
+void World::stepSeparation() {
+  // Rebuilt on post-movement positions (stepMovement already ran this tick),
+  // so pushes reflect where soldiers actually ended up, not where combat
+  // found them at the start of the tick.
+  separationGrid_.rebuild(soldiers_, kMinSoldierSeparation * 2.0f);
+
+  // Computed into a separate buffer and applied after the scan completes, so
+  // the result doesn't depend on soldier iteration order -- consistent with
+  // every other tick phase's determinism guarantee.
+  std::vector<Vec2> push(soldiers_.size());
+  for (const Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+    Vec2 accumulated{};
+    separationGrid_.forEachNear(soldier.position, [&](SoldierId otherId) {
+      if (otherId == soldier.id) return;
+      const Soldier& other = soldiers_.at(otherId);
+      if (other.state == SoldierState::Dead) return;
+      const Vec2 delta = soldier.position - other.position;
+      const float distance = delta.length();
+      if (distance >= kMinSoldierSeparation) return;
+
+      Vec2 direction;
+      if (distance > 1e-4f) {
+        direction = delta * (1.0f / distance);
+      } else {
+        // Exactly coincident: delta carries no direction, so fall back to a
+        // deterministic angle from the pair's ids rather than dividing by
+        // zero -- both soldiers derive it from the same (min, max) pair, so
+        // they push in exactly opposite directions instead of not moving at
+        // all or (if each just used its own id) potentially the same way.
+        direction = coincidentSeparationDirection(soldier.id, otherId);
+      }
+      const float overlap = kMinSoldierSeparation - distance;
+      accumulated = accumulated + direction * (overlap * 0.5f);
+    });
+    push[soldier.id] = accumulated;
+  }
+
+  for (Soldier& soldier : soldiers_) {
+    if (soldier.state == SoldierState::Dead) continue;
+    soldier.position = soldier.position + push[soldier.id];
+  }
+}
+
+void World::recomputeFormationAnchors() {
+  // Century anchors first: the mean position of their living soldiers. Purely
+  // a derived/cached value for observation and rendering -- movement chases
+  // currentOrder directly and never reads this, so it can't introduce lag.
+  for (Unit& unit : units_) {
+    if (unit.soldiers.empty()) continue;
+    Vec2 sum{};
+    int count = 0;
+    for (SoldierId id : unit.soldiers) {
+      const Soldier& soldier = soldiers_.at(id);
+      if (soldier.state == SoldierState::Dead) continue;
+      sum = sum + soldier.position;
+      ++count;
+    }
+    if (count > 0) {
+      unit.formation.anchor = sum * (1.0f / static_cast<float>(count));
+    }
+    unit.formation.facing = unit.currentOrder.targetFacing;
+  }
+
+  // Cohort/Legion anchors: the mean of their children's anchors. Processed in
+  // reverse creation order so every child (always created after its parent)
+  // has its own anchor finalized first, however deep the tree gets later.
+  for (auto it = units_.rbegin(); it != units_.rend(); ++it) {
+    Unit& unit = *it;
+    if (!unit.soldiers.empty() || unit.children.empty()) continue;
+    Vec2 sum{};
+    for (UnitId childId : unit.children) {
+      sum = sum + units_.at(childId).formation.anchor;
+    }
+    unit.formation.anchor = sum * (1.0f / static_cast<float>(unit.children.size()));
+    unit.formation.facing = unit.currentOrder.targetFacing;
+  }
+}
+
+void World::step(const std::vector<UnitStepInput>& inputs, float dt) {
+  const std::vector<bool> explicitlyAddressed = applyStepInputs(inputs);
+  propagateOrders(explicitlyAddressed);
+  stepCombat(dt);
+  stepMorale(dt);
+  stepMovement(dt);
+  stepFatigue(dt);
+  stepSeparation();
+  recomputeFormationAnchors();
+  ++tick_;
+}
+
+}  // namespace openfield

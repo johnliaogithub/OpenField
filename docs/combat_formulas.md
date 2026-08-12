@@ -1,0 +1,231 @@
+# Tunable constants
+
+Defaults are reasonable placeholders, not historically calibrated -- expect a
+tuning pass once heuristic-vs-heuristic battles are watchable (M5+). Each
+section below is added as the milestone that introduces it lands.
+
+## Movement (M1)
+
+All defined in `engine/src/world.cpp` unless noted.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `kFormingTolerance` | 0.15 m | Below this distance to target, a soldier is `Forming` (settled) rather than `Advancing`. |
+| `formationSpeedMultiplier(Line)` | 1.0 | Baseline marching speed. |
+| `formationSpeedMultiplier(Column)` | 1.15 | Marching order is faster than a fighting line. |
+| `formationSpeedMultiplier(Testudo)` | 0.45 | Locked shields, slow and tight. |
+| `fatiguePenalty(fatigue)` | `1 - 0.5*fatigue` | Up to 50% slower at full fatigue. |
+| `kFatigueGainPerSecond` | 0.02 /s | Fatigue rises while `Advancing`/`Melee`/`Throwing`/`Routing` (actively exerting). ~50s of continuous exertion reaches full fatigue. |
+| `kFatigueRecoveryPerSecond` | 0.01 /s | Fatigue falls while `Forming` (resting in formation) -- deliberately half the gain rate; tiring out is faster than catching your breath. |
+| `SoldierClass.baseSpeed` | 1.4 m/s (default) | Roughly a marching pace; per-soldier-class, not global. Roman Legion 1.4 m/s, Tribal Warband 1.6 m/s (`config/factions/*.yaml`). |
+| Internal tick | 0.2 s (5 Hz) | See `docs/architecture.md`. RL `step()` is a configurable multiple of this, decoupling agent decision frequency from movement/combat resolution frequency. |
+
+**Max speed**, fresh (no fatigue), flat terrain, no crowding: `baseSpeed *
+formationSpeedMultiplier`. A fresh Roman legionary in Column tops out at
+`1.4 * 1.15` &asymp; 1.61 m/s (&asymp; 0.32 m per tick, &asymp; 3.2 m per 2 s RL
+step); a fresh Warband skirmisher, `1.6 * 1.15` &asymp; 1.84 m/s. Testudo is
+deliberately slow (Roman: `1.4 * 0.45` &asymp; 0.63 m/s). `Routing` (fleeing)
+and pursuit movement (see below) don't get the formation multiplier at all
+(chaotic, not a formal march) -- just `baseSpeed * fatiguePenalty *
+terrain * crowdDragMultiplier`, so a fleeing soldier's top speed equals its
+ordinary Line marching speed, before any crowd drag.
+
+Terrain always multiplies into soldier speed via `TerrainGrid::at(pos)
+.moveCostMultiplier`, even though v1's only terrain is flat (`1.0` everywhere)
+-- see `engine/include/openfield/terrain.hpp`.
+
+**Separation.** After movement resolves each tick, `World::stepSeparation`
+pushes any two living soldiers closer than `kMinSoldierSeparation` (0.6m)
+apart, using the same spatial-grid-bounded pattern as combat. This is a
+lightweight boids-style repulsion, not rigid-body physics -- soldiers can
+still be nudged through a tight spot over several ticks, but they can't
+literally occupy the same point or walk straight through an opposing line
+with zero separation. Two soldiers found exactly coincident (e.g. spawned on
+top of each other) get pushed apart along a direction deterministically
+derived from their id pair, so the outcome doesn't depend on tick-processing
+order.
+
+**Crowd drag** (`World::crowdDragMultiplier`) scales a moving soldier's speed
+down by how many living bodies (any faction) sit in a forward cone ahead of
+it (`kCrowdCheckRadius` 1.5 m, `kCrowdConeCosine` 0.5 &asymp; a 120&deg;-wide
+cone), `kCrowdDragPerNeighbor` (0.15) fractional speed lost per body found,
+floored at `kCrowdDragMinSpeedFraction` (0.15) so a soldier squeezing through
+a packed crowd always makes *some* headway, just slowly, rather than the
+previous all-or-nothing behavior: a full-speed step attempted every tick,
+shoved back by `stepSeparation` afterward, which could leave a soldier
+making near-zero net progress -- functionally stuck -- for as long as the
+crowd around it persisted. Applies to both `Routing` flight and ordinary
+`Advancing` movement.
+
+**Pursuit.** A soldier in `Melee` whose target has started `Routing` isn't in
+a stable mutual lock anymore, so `stepMovement` lets it advance toward the
+target's current position (subject to the same crowd drag) instead of
+freezing in place the way a soldier `Melee`-locked against a still-fighting
+opponent does. Without this, a soldier could stay bit-for-bit frozen at one
+spot for as long as its target remained in range, however long that took
+(often several real seconds once the target got crowd-jammed) -- which read
+as a soldier stuck in place while enemies visibly routed past nearby, even
+though the underlying state machine was working as designed.
+
+## Combat (M2)
+
+Defined in `engine/src/combat.cpp` unless noted. `SoldierClass` combat fields
+(`engine/include/openfield/soldier.hpp`) are placeholders until M6's
+data-driven faction configs.
+
+```
+P(hit) = clamp( 0.5                                   # kBaseHitChance
+   + attacker.skill
+   - shield_block(defender, isMissile, isFrontal)      # 0 unless attacked frontally
+   - defender.armor_reduction * 0.5                    # armor also softens being hit, not just damage
+   + flank_bonus                                       # 0 front / 0.15 side / 0.30 rear
+   - fatigue_penalty(defender.fatigue) + fatigue_penalty(attacker.fatigue)   # up to +-0.25
+   + local_support_bonus                                # +-0.02 per net local ally, capped +-0.20
+   , 0.05, 0.95)
+
+damage = base_weapon_damage * uniform(0.7, 1.3) * (1 - defender.armor_reduction)
+```
+
+- **Frontal/side/rear** is the angle between the defender's facing and the
+  direction the attack comes from: <=45 deg frontal, <=135 deg side, else rear.
+  Shields (`shield_block`) only reduce hit chance against frontal attacks.
+- **Testudo** multiplies `shield_block` by 2.5x against missiles only (frontal
+  arc), modeling locked overhead/forward shields against thrown weapons --
+  it does nothing extra against melee.
+- **Local support** is counted once per attack from a single spatial-grid
+  neighbor scan around the defender (living soldiers within 5 m,
+  `kLocalSupportRadius`), classified ally-of-attacker vs ally-of-defender --
+  not a separate O(n) pass.
+- A soldier only searches for a target (and can be attacked in melee) while
+  its Century's order is `Engage`; there is no opportunistic combat under
+  other orders.
+- `armorReduction` does double duty (a stand-in for both "hard to hit" and
+  "hits don't hurt as much") until real stat tables replace these defaults.
+
+## Morale and rout (M3)
+
+Defined in `engine/include/openfield/morale.hpp`. Morale is simulated ground
+truth on each soldier (bottoms-up: individual fear, nearby casualties,
+fatigue), not a value any commander sets -- see `docs/architecture.md`.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `kMoraleRegenPerSecond` | 0.02 | Passive recovery while alive, always applied before shocks. |
+| `kMoraleShockHitTaken` | 0.08 | Morale lost by the soldier who was just hit. |
+| `kMoraleShockAllyDeath` | 0.05 | Morale lost by living allies within `kMoraleShockRadius` (6 m) of a fresh kill. |
+| `kMoraleShockAllyRouting` | 0.03 | Morale lost by living, non-routing allies within range of a soldier who was *already* Routing at the start of the tick. |
+| `kWaveringMoraleThreshold` | 0.35 | Below this: `kWaveringHitChancePenalty` (0.10) hit-chance penalty when attacking, and won't start a *new* engagement (an attack already underway continues). |
+| `kRoutMoraleThreshold` | 0.15 | Below this: `SoldierState::Routing` -- flees, ignores formation slot, doesn't fight. |
+| `kRallyMoraleThreshold` | 0.30 | Above this while Routing (and the Century isn't Broken): returns to `Forming`. Deliberately above the rout line to avoid flip-flopping right at the threshold. |
+| `kBrokenRoutingFraction` | 0.5 | Fraction of a Century's living soldiers currently Routing before the Century itself becomes `UnitState::Broken`. |
+| `kBrokenMoralePenaltyPerSecond` | 0.10 | Extra morale drain applied to a Broken Century's remaining non-routing soldiers each tick, so the rest tend to follow. |
+
+Notes on the mechanism, not just the numbers:
+
+- Ally-death and ally-routing shocks reuse `World`'s spatial grid (already
+  rebuilt for combat that tick) rather than a separate O(n) scan.
+- The ally-routing shock uses soldiers who were routing *at the start of the
+  tick*, not soldiers who just started routing this tick -- this keeps the
+  cascade an order-independent single pass and makes panic visibly take a
+  tick or two to spread, rather than an instant same-tick chain reaction.
+- `Broken` is sticky in v1: once triggered there's no code path back to a
+  non-Broken state for that Century. A real historical unit essentially never
+  reconstitutes mid-battle once it's gone, so this is a reasonable simplification, not
+  an oversight -- revisit if that turns out to feel wrong once battles are watchable.
+- Rally is blocked while the soldier's own Century is Broken, even if that
+  soldier's individual morale recovers -- consistent with "the unit is gone,"
+  not "this one soldier feels braver."
+
+`SoldierClass.moraleFragility` (default 1.0) multiplies every shock magnitude
+above (not regen) for that soldier. This is the mechanism M6's per-faction
+configs use to make e.g. a Warband break faster than a Roman legionary under
+identical punishment -- a data difference, not a branch in the engine.
+
+**Escape-blocked routing.** A soldier packed in by its own living allies in
+roughly the direction it would flee needs *more* than the ordinary morale
+loss to actually start routing -- cornered troops keep fighting because
+flight isn't a real option, not because they're braver. Purely geometric
+(`World::escapeBlockFraction`): counts living allies within
+`kEscapeCheckRadius` (4.5 m) inside a cone roughly behind the soldier
+(`kEscapeConeCosine` = 0.3, ~108&deg; wide), saturating at `kEscapeFullBlockCount`
+(3) allies. That fraction scales down the *effective* rout threshold by up to
+`kEscapeThresholdReduction` (0.75, i.e. a fully boxed-in soldier needs morale
+under 0.0375, not 0.15). Only gates the transition *into* Routing -- an
+already-routing soldier isn't forced back by local crowding, which would
+flicker it in and out of Routing as the crowd around it shifts tick to tick.
+
+The radius/count were originally tuned tighter (3 m / 5 allies) and, while
+individually unit-tested to prove the mechanism worked, turned out to have
+almost no visible effect in real battles: a Roman-style 8-rank, 1.2 m-spaced
+line saturates it easily, but Tribal Warband -- the faction whose whole
+`moraleFragility` premise is that it breaks and routs, i.e. the one this
+mechanism actually needs to matter for -- is deliberately shallower and
+looser (6 ranks at 1.6 m spacing, see `tribal_warband.yaml`), so a typical
+Warband soldier rarely had 5 living allies within 3 m behind it. A/B measured
+on a real battle (`scripts/run_battle.py`'s scenario, seed 1): with the
+original tuning, isolating just this mechanism moved the tick the whole
+Warband force finished routing by about 1 RL step (~2s) versus having it
+disabled entirely -- real, but not something a person watching would notice.
+The current, wider tuning moves it by roughly 2 steps (~4s) instead. Neither
+is a huge swing; this mechanism measurably slows the *edge* of a rout
+cascade, not the outcome, which is expected since actual living-ally density
+around any one soldier changes constantly as a formation is mid-collapse.
+
+## Target acquisition and occlusion (M2, revisited)
+
+`World::stepCombat`'s nearest-enemy search (`engine/src/world.cpp`) has two
+refinements beyond plain nearest-distance:
+
+- **Routing enemies aren't valid *new* targets.** A soldier already fighting
+  someone who starts routing keeps fighting them (or a Century under Engage
+  keeps closing on one it's deliberately pursuing) -- but a soldier isn't
+  auto-locked onto a *different*, unrelated routing enemy that happens to
+  jostle within range. Before this, a fleeing soldier squeezing through a
+  packed formation (see Separation below) could freeze bystanders in `Melee`
+  for several real seconds just by lingering nearby.
+- **A living ally standing between attacker and a melee-range candidate
+  blocks that specific engagement** (`kBodyHalfWidth` = 0.35 m corridor
+  around the straight line between them, `kOcclusionEndMargin` = 0.15 m
+  ignored near either end). This only applies within `meleeRange` -- a
+  missile throw is allowed to arc over a shorter ally in front, a gladius
+  thrust is not. Deliberately geometric, not rank-based: a soldier whose
+  actual neighbors are dead or gapped can fight from any nominal rank: see
+  the rank-collapse note below.
+
+**Rank collapse on death.** When a soldier dies, every soldier behind it in
+the same file shifts one rank forward in `Formation::slotToSoldier`
+(`World::collapseFileRankGap`) -- bookkeeping only, so the *next* time any of
+them heads back to a formation slot (rallying, reforming) it walks to the
+now-one-closer slot instead of the stale pre-casualty one. This never moves
+anyone directly and is never used to gate combat (occlusion above is purely
+positional). It's deliberately deferred one tick
+(`World::pendingRankCollapses_`), applied at the very start of the *next*
+tick's `stepCombat` rather than immediately: applying it mid-tick would let
+that same tick's `stepMovement` react to the newly-promoted soldier's now-
+different slot before combat gets a chance to re-lock it into `Melee` (if a
+target is now reachable), which would visibly nudge the soldier a step
+forward the instant an ally in front died -- the deferral means the promoted
+soldier's own next `stepCombat` call re-acquires a target and locks movement
+before `stepMovement` ever sees the change.
+
+## Faction configs (M6)
+
+Roman Legion and Tribal Warband are both expressed as `SoldierClass` +
+formation-spacing + heuristic-policy data, loaded from
+`openfield/config/factions/*.yaml` (`openfield/factions.py`). Nothing about
+the engine or the heuristic policy classes branches on which faction it is --
+see `docs/architecture.md`. The two v1 profiles:
+
+| | Roman Legion | Tribal Warband |
+|---|---|---|
+| `has_missile` | true (pilum) | false |
+| `shield_block` | 0.20 | 0.05 |
+| `armor_reduction` | 0.20 | 0.05 |
+| `morale_fragility` | 0.85 (steadier) | 1.35 (breaks faster) |
+| policy `loyalty` | 0.85 | 0.5 |
+| policy `aggression` | 0.6 | 0.85 |
+
+Not historically calibrated -- a first data-driven pass meant to make
+heuristic-vs-heuristic battles between the two feel qualitatively different,
+per the same "reasonable defaults" caveat as the rest of this document.
+

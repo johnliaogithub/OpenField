@@ -1,0 +1,36 @@
+# Roman legionary: pilum before melee, disciplined shield-wall fighting,
+# steadier under pressure (low morale_fragility), obeys orders more often
+# (high loyalty). Reasonable placeholders, not historically calibrated --
+# see docs/combat_formulas.md.
+name: roman_legion
+
+soldier_class:
+  base_speed: 1.4
+  max_hp: 100.0
+  melee_range: 1.5
+  melee_damage: 18.0
+  melee_cooldown: 1.0
+  has_missile: true
+  missile_range: 15.0
+  missile_damage: 25.0
+  skill: 0.05
+  armor_reduction: 0.20
+  shield_block: 0.20
+  morale_fragility: 0.85
+
+formation:
+  century_ranks: 8
+  century_file_spacing: 1.0
+  century_rank_spacing: 1.2
+  cohort_file_spacing: 15.0
+  cohort_rank_spacing: 20.0
+  legion_file_spacing: 50.0
+  legion_rank_spacing: 30.0
+
+policy:
+  loyalty: 0.85
+  retreat_strength_frac: 0.35
+  retreat_morale: 0.30
+  aggression: 0.6
+  engage_distance: 20.0
+  max_pursuit_distance: 60.0
