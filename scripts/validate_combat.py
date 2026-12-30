@@ -117,7 +117,7 @@ def measure_oscillation(seed: int, soldiers_per_century: int = 40) -> Oscillatio
             break
         actions = {agent: policies[agent].act(agent, observations[agent]) for agent in env.agents}
         _step_recording_ticks(env, actions, history)
-        observations = {agent: env._build_observation(agent) for agent in env.agents}
+        observations = env.observe_all()
 
     ratios = []
     for positions in history.values():

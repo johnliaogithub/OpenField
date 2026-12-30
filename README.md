@@ -52,6 +52,14 @@ Or watch it live in an interactive window (scroll to zoom, drag to pan):
 python scripts/run_battle.py --live
 ```
 
+Command a battle yourself by typing orders to AI officers (needs a small local
+model; see [`docs/command.md`](docs/command.md)):
+
+```bash
+scripts/serve_officers.sh    # in one terminal
+python scripts/play.py       # in another
+```
+
 Measure vectorized stepping throughput:
 
 ```bash

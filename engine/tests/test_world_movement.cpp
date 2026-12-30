@@ -88,6 +88,44 @@ TEST_CASE("a soldier covers exactly speed*dt toward a distant target in one tick
   CHECK(soldier.state == SoldierState::Advancing);
 }
 
+TEST_CASE(
+    "a coordinated formation stays cohesive while marching, not stretching into a teardrop",
+    "[world][movement]") {
+  // A single 8-deep, 1-file column (soldiersPerCentury=8 -> centuryFiles=1
+  // in buildOneCohortScenario) marching a long, uninterrupted distance.
+  // Front (rank 0) has essentially nothing ahead of it and always moved at
+  // full speed; before excluding a soldier's own Century from
+  // crowdDragMultiplier, every rank behind it counted its own file-mate one
+  // rank ahead as a "blocker" purely by standing in formation, dragging
+  // every rank progressively further behind the one in front of it as the
+  // whole column marched -- a real, measured, unbounded stretch, not a
+  // one-off jostle.
+  World world(/*seed=*/1);
+  const FactionId faction = world.addFaction();
+  const UnitId cohort = buildOneCohortScenario(world, faction, /*centuryCount=*/1, /*soldiersPerCentury=*/8);
+  world.setCommandedEchelons({Echelon::Legion, Echelon::Cohort});
+
+  UnitOrder advance;
+  advance.type = OrderType::MoveTo;
+  advance.targetPosition = {200.0f, 0.0f};  // far enough to still be marching after many ticks, not settled
+
+  UnitStepInput input;
+  input.unit = cohort;
+  input.ownOrder = advance;
+
+  const Soldier& front = world.soldier(0);  // rank 0, file 0
+  const Soldier& rear = world.soldier(7);   // rank 7, same file
+
+  for (int i = 0; i < 60; ++i) {
+    world.step({input}, 0.2f);
+  }
+
+  // Nominal formation depth is 7 ranks * 1.2m rank spacing = 8.4m -- the gap
+  // should stay close to that, not keep growing the longer the march goes on.
+  const float gap = front.position.x - rear.position.x;
+  CHECK(gap < 10.0f);
+}
+
 TEST_CASE("a non-commanded Century's order is derived from its Cohort, not identical to it", "[world][propagation]") {
   World world(/*seed=*/1);
   const FactionId faction = world.addFaction();

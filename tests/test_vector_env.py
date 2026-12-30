@@ -9,6 +9,7 @@ full batch runs to completion without error.
 from __future__ import annotations
 
 from openfield.env import OpenFieldParallelEnv
+from openfield.policies.heuristic.century_fsm import CenturionPolicy
 from openfield.policies.random_policy import RandomPolicy
 from openfield.scenario import ScenarioSpec
 from openfield.vector_env import VectorOpenFieldEnv
@@ -85,3 +86,24 @@ def test_vector_stepping_matches_sequential_single_env_stepping_for_the_same_see
         assert soldier_a.position.y == soldier_b.position.y
         assert soldier_a.hp == soldier_b.hp
         assert soldier_a.state == soldier_b.state
+
+
+def test_vector_env_observations_track_casualties() -> None:
+    # Regression: strength and morale come from a per-step snapshot, and the
+    # vectorized step used to skip taking it, so they never left 100%.
+    scenario = ScenarioSpec(
+        cohorts_per_faction=1, centuries_per_cohort=1, soldiers_per_century=16, faction_spacing=4.0
+    )
+    env = VectorOpenFieldEnv(scenario=scenario, num_envs=2, max_steps=60)
+    observations = env.reset(seed=1)
+    policy = CenturionPolicy(loyalty=1.0, retreat_strength_frac=0.0, retreat_morale=0.0)
+    lowest = 1.0
+    for _ in range(40):
+        actions = [
+            {a: policy.act(a, obs[a]) for a in e.agents if a.startswith("century")}
+            for e, obs in zip(env.envs, observations, strict=True)
+        ]
+        observations = [result[0] for result in env.step(actions)]
+        for obs in observations:
+            lowest = min(lowest, *(float(o["self_unit"]["strength_frac"][0]) for o in obs.values()))
+    assert lowest < 1.0

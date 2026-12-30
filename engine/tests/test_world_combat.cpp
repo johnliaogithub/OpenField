@@ -64,6 +64,27 @@ void engageBothSides(World& world, UnitId cohortA, UnitId cohortB, Vec2 posA, Ve
   world.step({inputA, inputB}, 0.2f);
 }
 
+void holdBothSides(World& world, UnitId cohortA, UnitId cohortB, Vec2 posA, Vec2 posB) {
+  UnitOrder orderA;
+  orderA.type = OrderType::Hold;
+  orderA.targetPosition = posA;
+
+  UnitOrder orderB;
+  orderB.type = OrderType::Hold;
+  orderB.targetPosition = posB;
+  orderB.targetFacing = kPi;
+
+  UnitStepInput inputA;
+  inputA.unit = cohortA;
+  inputA.ownOrder = orderA;
+
+  UnitStepInput inputB;
+  inputB.unit = cohortB;
+  inputB.ownOrder = orderB;
+
+  world.step({inputA, inputB}, 0.2f);
+}
+
 int aliveCount(const World& world, UnitId centuryId) {
   int count = 0;
   for (SoldierId id : world.unit(centuryId).soldiers) {
@@ -89,6 +110,43 @@ TEST_CASE("soldiers within melee range actually fight and inflict casualties", "
   const int survivorsA = aliveCount(world, duel.centuryA);
   const int survivorsB = aliveCount(world, duel.centuryB);
   CHECK((survivorsA < 5 || survivorsB < 5));
+}
+
+TEST_CASE(
+    "soldiers within melee range fight back in self-defense even without an Engage order",
+    "[world][combat]") {
+  World world(/*seed=*/13);
+  const uint16_t soldierClass = world.registerSoldierClass(SoldierClass{});
+  // Adjacent (separation 1.0 < default meleeRange 1.5) -- point-blank.
+  Duelists duel = buildDuel(world, /*soldiersPerSide=*/5, /*separation=*/1.0f, soldierClass, soldierClass);
+
+  int totalEvents = 0;
+  for (int i = 0; i < 300; ++i) {
+    holdBothSides(world, duel.cohortA, duel.cohortB, Vec2{0.0f, 0.0f}, Vec2{1.0f, 0.0f});
+    totalEvents += static_cast<int>(world.events().size());
+  }
+
+  CHECK(totalEvents > 0);
+}
+
+TEST_CASE(
+    "soldiers beyond melee range do not proactively engage or use missiles without an Engage order",
+    "[world][combat]") {
+  World world(/*seed=*/13);
+  const uint16_t soldierClass = world.registerSoldierClass(SoldierClass{});  // hasMissile default true
+  // Beyond meleeRange (1.5) but within missileRange (15.0) -- self-defense
+  // is deliberately melee-only, so this must produce zero combat events.
+  Duelists duel = buildDuel(world, /*soldiersPerSide=*/5, /*separation=*/10.0f, soldierClass, soldierClass);
+
+  int totalEvents = 0;
+  for (int i = 0; i < 50; ++i) {
+    holdBothSides(world, duel.cohortA, duel.cohortB, Vec2{0.0f, 0.0f}, Vec2{10.0f, 0.0f});
+    totalEvents += static_cast<int>(world.events().size());
+  }
+
+  CHECK(totalEvents == 0);
+  CHECK(aliveCount(world, duel.centuryA) == 5);
+  CHECK(aliveCount(world, duel.centuryB) == 5);
 }
 
 TEST_CASE(

@@ -509,3 +509,89 @@ TEST_CASE("a Century breaks once a majority of it is routing", "[world][morale]"
 
   CHECK(broken);
 }
+
+TEST_CASE(
+    "the side actually winning a fight keeps its morale up, not just the side avoiding damage",
+    "[world][morale]") {
+  // A symmetric-count, asymmetric-*strength* duel (both sides can hit each
+  // other, unlike buildLopsided's one-sided setup): Strong should land more
+  // hits than it takes. Before kMoraleBoostHitLanded/kMoraleBoostAllyKill,
+  // morale only ever had a downside for whoever was actually getting hit --
+  // with nothing on the other side of the same exchange to offset it, two
+  // otherwise-matched forces drifted toward routing together regardless of
+  // which one was actually winning a given local fight. This is what that
+  // mechanism is for: the side actually winning should end the fight with
+  // visibly higher average morale than the side actually losing, not just a
+  // symmetric mutual decline.
+  World world(/*seed=*/17);
+
+  SoldierClass strong;
+  strong.skill = 0.3f;
+  strong.armorReduction = 0.3f;
+  strong.meleeDamage = 22.0f;
+  strong.meleeCooldown = 0.6f;
+  strong.hasMissile = false;
+
+  SoldierClass weak;  // defaults
+  weak.hasMissile = false;
+
+  const uint16_t strongClassId = world.registerSoldierClass(strong);
+  const uint16_t weakClassId = world.registerSoldierClass(weak);
+
+  const FactionId factionStrong = world.addFaction();
+  const FactionId factionWeak = world.addFaction();
+
+  const UnitId legionS = world.addUnit(factionStrong, Echelon::Legion, kInvalidUnit);
+  const UnitId cohortS = world.addUnit(factionStrong, Echelon::Cohort, legionS);
+  const UnitId centuryS = world.addUnit(factionStrong, Echelon::Century, cohortS);
+
+  const UnitId legionW = world.addUnit(factionWeak, Echelon::Legion, kInvalidUnit);
+  const UnitId cohortW = world.addUnit(factionWeak, Echelon::Cohort, legionW);
+  const UnitId centuryW = world.addUnit(factionWeak, Echelon::Century, cohortW);
+
+  constexpr int kPerSide = 6;
+  for (int i = 0; i < kPerSide; ++i) {
+    world.addSoldier(centuryS, Vec2{0.0f, static_cast<float>(i)}, 0.0f, strongClassId);
+    world.addSoldier(centuryW, Vec2{1.0f, static_cast<float>(i)}, kPi, weakClassId);
+  }
+  world.setFormation(centuryS, FormationType::Line, 1, kPerSide, 1.2f, 1.0f, Vec2{0.0f, 0.0f}, 0.0f);
+  world.setFormation(centuryW, FormationType::Line, 1, kPerSide, 1.2f, 1.0f, Vec2{1.0f, 0.0f}, kPi);
+  world.setFormation(cohortS, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{0.0f, 0.0f}, 0.0f);
+  world.setFormation(cohortW, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{1.0f, 0.0f}, kPi);
+  world.setCommandedEchelons({Echelon::Legion, Echelon::Cohort});
+
+  auto tick = [&]() {
+    UnitOrder orderS;
+    orderS.type = OrderType::Engage;
+    orderS.targetPosition = Vec2{0.0f, 0.0f};
+    UnitOrder orderW;
+    orderW.type = OrderType::Engage;
+    orderW.targetPosition = Vec2{1.0f, 0.0f};
+    orderW.targetFacing = kPi;
+
+    UnitStepInput inputS;
+    inputS.unit = cohortS;
+    inputS.ownOrder = orderS;
+    UnitStepInput inputW;
+    inputW.unit = cohortW;
+    inputW.ownOrder = orderW;
+
+    world.step({inputS, inputW}, 0.2f);
+  };
+
+  for (int i = 0; i < 200; ++i) tick();
+
+  auto averageMorale = [&](UnitId centuryId) {
+    float sum = 0.0f;
+    int alive = 0;
+    for (SoldierId id : world.unit(centuryId).soldiers) {
+      const Soldier& soldier = world.soldier(id);
+      if (soldier.state == SoldierState::Dead) continue;
+      sum += soldier.morale;
+      ++alive;
+    }
+    return alive > 0 ? sum / static_cast<float>(alive) : 0.0f;
+  };
+
+  CHECK(averageMorale(centuryS) > averageMorale(centuryW));
+}

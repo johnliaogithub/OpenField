@@ -64,6 +64,16 @@ struct Soldier {
   SoldierId targetId = kInvalidSoldier;
   float attackCooldown = 0.0f;
 
+  // Seconds until this soldier can take another "an ally near me is
+  // routing" morale shock (see World::stepMorale). Panic contagion from
+  // proximity is a discrete realization, not a field that keeps draining
+  // morale every tick for as long as a routing ally happens to still be
+  // nearby -- without this, a soldier stuck next to one lingering,
+  // crowd-jammed routing comrade for several seconds took that shock every
+  // single tick, which was the dominant driver of soldiers who were never
+  // even hit routing within seconds of first contact.
+  float routingShockCooldown = 0.0f;
+
   // Captured once, the tick a soldier starts Routing (see World::stepMorale)
   // -- the position it was fleeing from at that moment. stepMovement flees
   // away from this fixed point rather than continuously re-aiming at

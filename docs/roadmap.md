@@ -1,4 +1,32 @@
-# Roadmap: explicitly out of scope for v1
+# Roadmap
+
+## The command game
+
+The goal: a game where you command by writing, and AI officers down the chain
+interpret, improvise and sometimes disobey. The first playable version is
+described in `docs/command.md`. Ideas for after it:
+
+- **Limited vision.** You and each officer see only what's nearby, plus what
+  riders report. This is what makes reserves worth keeping, and what lets an
+  officer know better than you. `CommandStaff.situation()` is where to filter;
+  the map needs the same filter. Officers should then be asked again whenever
+  an enemy *first comes into sight*.
+- **Acting without permission.** Riders already take time. With limited
+  vision, officers will have to change the plan before you can answer, and
+  will sometimes be wrong.
+- **Trained personalities.** One LoRA adapter per officer, trained on different
+  rewards (more for kills, or for keeping men alive). Decisions are already
+  recorded with their kills and losses, and `Officer.model` selects an adapter.
+- **Asking officers on a regular timer**, as well as on events, once models
+  are fast enough.
+- **Fast enough for ordinary computers.** Officers should decide quickly with
+  the whole game running on a player's own machine.
+- **Game speed choices** suited to slower and faster typists.
+- **Officers that see the map** (a vision model) instead of a text summary.
+- **Language models below the officers**, down to Centurions.
+- **Places that matter**: high ground, a river that has to be crossed.
+
+# Explicitly out of scope for v1
 
 Everything below was deliberately deferred, not overlooked. Each item names
 the extension point already built for it, if there is one.
@@ -25,19 +53,20 @@ the extension point already built for it, if there is one.
   the interface movement/combat code queries — v1 just never instantiates
   anything but a flat, uniform-cost grid.
 - **AoS → SoA migration** for `World`'s soldier storage, if
-  `bench_step_throughput.py` ever shows per-soldier compute (rather than the
-  measured M7 Python-observation bottleneck) as the actual limiter.
+  `bench_step_throughput.py` ever shows per-soldier compute as the actual
+  limiter (the M7 Python-observation bottleneck this used to be gated behind
+  is fixed -- see below -- so this is worth re-measuring, not necessarily
+  re-deprioritizing).
 - **Batched, per-agent-viewport rendering.** The current renderer produces
   one global image per instance in Python/PIL. Once Century-level (or finer)
   commanders need their own cropped view, image count scales with (commanded
   units needing vision) × (parallel instances) — a much bigger throughput
   requirement, and PIL won't be fast enough. Likely needs to move into C++
   or onto the GPU.
-- **The measured vectorization bottleneck** (`docs/architecture.md`):
-  `OpenFieldParallelEnv._build_observation` does O(soldiers) Python work per
-  unit per step. Fixing this — moving aggregation into C++, or batching
-  observation-building across instances in numpy — is the actual next
-  performance task, ahead of any engine-side optimization.
+- **Vectorized throughput.** Measured on a 22-thread laptop with 3,840
+  soldiers per battle: 24 steps/s for one battle, 78 to 92 for 8 to 32 together
+  (3.3x to 3.9x). Python observation building is still the likely limit; see
+  `docs/architecture.md` for what's been done about it so far.
 - **More historical factions** (Gauls, Carthaginians, Greeks, ...). The
   `FactionConfig` schema (`openfield/factions.py`,
   `openfield/config/factions/*.yaml`) is already generic; a new faction is a
@@ -56,3 +85,15 @@ the extension point already built for it, if there is one.
 - **Historical calibration** of combat/morale/faction constants
   (`docs/combat_formulas.md`) — v1's numbers are reasonable placeholders
   chosen to make mechanics legible, not validated against any source.
+- **Battle realism at large scale.** Seen in a two-Legions-per-side run
+  (Romans vs Warband, seed 1, 200 steps). In suggested order: `CenturionPolicy`
+  re-rolls obedience every step, so Centuries stop and start; each Century
+  heads for its nearest enemy with nothing keeping it aligned with its
+  neighbors, so the line breaks into clumps; routing soldiers flee at walking
+  speed; and killing is too fast, with most losses in melee rather than in
+  the rout. Fix movement before retuning casualties, since it will shift them.
+  Fatigue also saturates: in the default `run_battle.py` scenario nearly every
+  living soldier is at maximum within ~2 minutes and stays there, so everyone
+  moves at half speed and fatigue stops distinguishing fresh from tired units.
+  Also, `CenturionPolicy`'s nearest-enemy search still counts Centuries that
+  are wiped out, so units march on bodies; `LineCenturionPolicy` skips them.

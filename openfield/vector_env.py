@@ -85,10 +85,11 @@ class VectorOpenFieldEnv:
         results: list[StepResult] = []
         for env, events in zip(self.envs, accumulated_events, strict=True):
             env._steps_elapsed += 1
+            env.last_step_events = events
+            observations = env.observe_all()
             terminated = env._battle_decided()
             truncated = env._steps_elapsed >= env.max_steps
 
-            observations = {agent: env._build_observation(agent) for agent in env.agents}
             rewards = env._compute_rewards(events)
             terminations = {agent: terminated for agent in env.agents}
             truncations = {agent: truncated for agent in env.agents}

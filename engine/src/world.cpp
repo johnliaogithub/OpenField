@@ -1,7 +1,9 @@
 #include "openfield/world.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <iostream>
 
 #include "openfield/combat.hpp"
 #include "openfield/morale.hpp"
@@ -18,9 +20,14 @@ constexpr float kArrivalEpsilon = 1e-4f;
 // Radius around a defender used to count nearby allies-of-attacker vs
 // allies-of-defender for the local numbers-advantage combat term.
 constexpr float kLocalSupportRadius = 5.0f;
-// Floor on the spatial grid's cell size, so combat queries stay correct even
-// before any SoldierClass with a real weapon range is registered.
-constexpr float kMinCombatCellSize = 3.0f;
+// combatGrid_'s bucket size -- deliberately small and independent of any
+// specific query's radius now that SpatialGrid::forEachNear scans however
+// many cells a given call's radius actually needs. Coupling this to the
+// largest radius any caller ever needed (missile range, ~15m) used to force
+// *every* query -- including the far more frequent melee-range ones -- to
+// scan a 45m-per-side neighborhood regardless of how far it actually needed
+// to see. See docs/architecture.md.
+constexpr float kCombatCellSize = 2.0f;
 
 // Minimum center-to-center distance between two living soldiers. Below this,
 // stepSeparation pushes them apart -- a lightweight boids-style repulsion,
@@ -81,10 +88,24 @@ constexpr float kCrowdDragPerNeighbor = 0.15f;
 // that could leave a soldier jammed in place for seconds at a time.
 constexpr float kCrowdDragMinSpeedFraction = 0.15f;
 
+// Minimum time between "an ally near me is routing" shocks to the same
+// soldier -- see Soldier::routingShockCooldown and stepMorale.
+constexpr float kRoutingShockCooldownSeconds = 2.5f;
+
 bool isExertingState(SoldierState state) {
   return state == SoldierState::Advancing || state == SoldierState::Melee ||
          state == SoldierState::Throwing || state == SoldierState::Routing;
 }
+
+// Candidate target gathered by stepCombat's per-attacker search. Declared at
+// namespace scope (not inside the loop body) purely so the vector that holds
+// them can be hoisted out of World::stepCombat's per-soldier loop and reused
+// tick to tick instead of heap-allocating a fresh one for every one of
+// (soldiers x ticks) iterations -- see stepCombat.
+struct Candidate {
+  SoldierId id;
+  float distance;
+};
 
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -303,12 +324,13 @@ void World::stepCombat(float dt) {
   }
   pendingRankCollapses_.clear();
 
-  float cellSize = kMinCombatCellSize;
-  for (const SoldierClass& soldierClass : soldierClasses_) {
-    cellSize = std::max({cellSize, soldierClass.meleeRange, soldierClass.missileRange});
-  }
-  combatGrid_.rebuild(soldiers_, cellSize);
+  combatGrid_.rebuild(soldiers_, kCombatCellSize);
 
+  // Reused every iteration (cleared, not reallocated) instead of a fresh
+  // std::vector per soldier -- at large army sizes that was a heap
+  // allocation for every one of (soldiers x ticks) iterations. See
+  // docs/architecture.md.
+  std::vector<Candidate> candidates;
   for (Soldier& attacker : soldiers_) {
     if (attacker.state == SoldierState::Dead) continue;
     if (attacker.attackCooldown > 0.0f) {
@@ -319,7 +341,7 @@ void World::stepCombat(float dt) {
     if (attacker.state == SoldierState::Routing) continue;
 
     const Unit& attackerCentury = units_.at(attacker.parentUnit);
-    if (attackerCentury.currentOrder.type != OrderType::Engage) continue;
+    const bool ordersEngage = attackerCentury.currentOrder.type == OrderType::Engage;
 
     // Wavering (low morale, but not yet routing): won't start a *new*
     // engagement, but an attack already underway (already Melee/Throwing
@@ -328,7 +350,18 @@ void World::stepCombat(float dt) {
     if (attacker.morale < kWaveringMoraleThreshold && !alreadyEngaged) continue;
 
     const SoldierClass& attackerClass = soldierClasses_.at(attacker.soldierClassId);
-    const float searchRadius = std::max(attackerClass.meleeRange, attackerClass.hasMissile ? attackerClass.missileRange : 0.0f);
+    // Without an Engage order, a soldier still fights back in pure
+    // self-defense if an enemy is already within melee reach -- being
+    // marched straight through, or past, a point-blank enemy without
+    // reacting isn't realistic. Deliberately narrower than a real Engage
+    // order: capping the search to meleeRange means no missile use and no
+    // closing distance toward anyone not already adjacent, so this stays a
+    // reflex, not a substitute for actually being ordered to fight (the
+    // distance cap alone keeps the classification below from ever landing
+    // on Throwing in this case).
+    const float searchRadius = ordersEngage
+        ? std::max(attackerClass.meleeRange, attackerClass.hasMissile ? attackerClass.missileRange : 0.0f)
+        : attackerClass.meleeRange;
 
     // A living ally of the attacker's own faction standing between it and a
     // candidate blocks a *melee* engagement with that candidate -- a gladius
@@ -343,7 +376,7 @@ void World::stepCombat(float dt) {
       if (segLen < kArrivalEpsilon) return false;
       const Vec2 segDir = seg * (1.0f / segLen);
       bool blocked = false;
-      combatGrid_.forEachNear(attacker.position, [&](SoldierId allyId) {
+      combatGrid_.forEachNear(attacker.position, attackerClass.meleeRange, [&](SoldierId allyId) {
         if (blocked || allyId == attacker.id || allyId == candidate.id) return;
         const Soldier& ally = soldiers_.at(allyId);
         if (ally.state == SoldierState::Dead) return;
@@ -357,12 +390,8 @@ void World::stepCombat(float dt) {
       return blocked;
     };
 
-    struct Candidate {
-      SoldierId id;
-      float distance;
-    };
-    std::vector<Candidate> candidates;
-    combatGrid_.forEachNear(attacker.position, [&](SoldierId candidateId) {
+    candidates.clear();
+    combatGrid_.forEachNear(attacker.position, searchRadius, [&](SoldierId candidateId) {
       if (candidateId == attacker.id) return;
       const Soldier& candidate = soldiers_.at(candidateId);
       if (candidate.state == SoldierState::Dead) return;
@@ -419,7 +448,7 @@ void World::stepCombat(float dt) {
 
     int localAttackerAllies = 0;
     int localDefenderAllies = 0;
-    combatGrid_.forEachNear(defender.position, [&](SoldierId candidateId) {
+    combatGrid_.forEachNear(defender.position, kLocalSupportRadius, [&](SoldierId candidateId) {
       const Soldier& candidate = soldiers_.at(candidateId);
       if (candidate.state == SoldierState::Dead) return;
       if ((candidate.position - defender.position).length() > kLocalSupportRadius) return;
@@ -456,12 +485,13 @@ void World::stepCombat(float dt) {
   }
 }
 
-float World::crowdDragMultiplier(const Soldier& soldier, Vec2 moveDirection) const {
+float World::crowdDragMultiplier(const Soldier& soldier, Vec2 moveDirection, bool excludeSameUnit) const {
   int blockers = 0;
-  combatGrid_.forEachNear(soldier.position, [&](SoldierId id) {
+  combatGrid_.forEachNear(soldier.position, kCrowdCheckRadius, [&](SoldierId id) {
     if (id == soldier.id) return;
     const Soldier& other = soldiers_.at(id);
     if (other.state == SoldierState::Dead) return;
+    if (excludeSameUnit && other.parentUnit == soldier.parentUnit) return;
     const Vec2 offset = other.position - soldier.position;
     const float distance = offset.length();
     if (distance > kCrowdCheckRadius || distance < kArrivalEpsilon) return;
@@ -487,7 +517,7 @@ float World::escapeBlockFraction(const Soldier& soldier) const {
 
   const FactionId faction = units_.at(soldier.parentUnit).factionId;
   int blockers = 0;
-  combatGrid_.forEachNear(soldier.position, [&](SoldierId id) {
+  combatGrid_.forEachNear(soldier.position, kEscapeCheckRadius, [&](SoldierId id) {
     if (id == soldier.id) return;
     const Soldier& other = soldiers_.at(id);
     if (other.state == SoldierState::Dead) return;
@@ -507,33 +537,50 @@ void World::stepMorale(float dt) {
   for (Soldier& soldier : soldiers_) {
     if (soldier.state == SoldierState::Dead) continue;
     soldier.morale = std::clamp(soldier.morale + kMoraleRegenPerSecond * dt, 0.0f, 1.0f);
+    if (soldier.routingShockCooldown > 0.0f) soldier.routingShockCooldown -= dt;
   }
 
   // 2. Event-driven shocks from this tick's fresh combat events: the
-  //    defender feels the hit, and living allies near a kill feel the loss.
-  //    Reuses the same spatial grid combat just rebuilt this tick.
+  //    defender feels the hit, and living allies near a kill feel the loss --
+  //    but also, symmetrically, the attacker feels encouraged by landing it,
+  //    and living allies of the *attacker* near a kill feel emboldened (see
+  //    kMoraleBoostHitLanded/kMoraleBoostAllyKill in morale.hpp for why this
+  //    side of the ledger matters). Reuses the same spatial grid combat just
+  //    rebuilt this tick.
   //
-  //    Ally-death shock is applied at most once per soldier per tick
-  //    (`allyDeathShocked`), regardless of how many kills happen nearby in
-  //    that same 0.2s tick: a dense formation puts dozens of soldiers within
-  //    kMoraleShockRadius of any given kill, and summing one full shock per
-  //    nearby kill let a handful of simultaneous deaths crash the morale of
-  //    everyone around them in a single tick -- not "witnessing a death
-  //    shakes you," but "witnessing N deaths in the same instant shakes you
-  //    N times as much," which doesn't hold up (fear from nearby danger
-  //    saturates; it doesn't sum linearly with headcount).
+  //    Ally-death/ally-kill shocks are applied at most once per soldier per
+  //    tick (`allyDeathShocked`/`allyKillBoosted`), regardless of how many
+  //    kills happen nearby in that same 0.2s tick: a dense formation puts
+  //    dozens of soldiers within kMoraleShockRadius of any given kill, and
+  //    summing one full shock per nearby kill let a handful of simultaneous
+  //    deaths crash (or spike) the morale of everyone around them in a
+  //    single tick -- not "witnessing a death shakes you," but "witnessing N
+  //    deaths in the same instant shakes you N times as much," which doesn't
+  //    hold up (fear -- or elation -- from nearby events saturates; it
+  //    doesn't sum linearly with headcount). The hit-taken/hit-landed shocks
+  //    aren't deduped the same way: each soldier can only be a defender or
+  //    attacker (and hence only take or land a hit) at most once per tick
+  //    already, from the combat loop itself, so no separate cap is needed.
   std::vector<bool> allyDeathShocked(soldiers_.size(), false);
+  std::vector<bool> allyKillBoosted(soldiers_.size(), false);
   for (const CombatEvent& event : tickEvents_) {
     Soldier& defender = soldiers_.at(event.defender);
     if (defender.state != SoldierState::Dead) {
       const float fragility = soldierClasses_.at(defender.soldierClassId).moraleFragility;
       defender.morale = std::clamp(defender.morale - kMoraleShockHitTaken * fragility, 0.0f, 1.0f);
     }
+
+    Soldier& attacker = soldiers_.at(event.attacker);
+    if (attacker.state != SoldierState::Dead) {
+      const float attackerFragility = soldierClasses_.at(attacker.soldierClassId).moraleFragility;
+      attacker.morale = std::clamp(attacker.morale + kMoraleBoostHitLanded * attackerFragility, 0.0f, 1.0f);
+    }
+
     if (!event.wasKill) continue;
 
     const Vec2 fallenPosition = defender.position;
     const FactionId fallenFaction = units_.at(defender.parentUnit).factionId;
-    combatGrid_.forEachNear(fallenPosition, [&](SoldierId id) {
+    combatGrid_.forEachNear(fallenPosition, kMoraleShockRadius, [&](SoldierId id) {
       if (allyDeathShocked[id]) return;
       Soldier& nearby = soldiers_.at(id);
       if (nearby.state == SoldierState::Dead) return;
@@ -542,6 +589,21 @@ void World::stepMorale(float dt) {
       allyDeathShocked[id] = true;
       const float fragility = soldierClasses_.at(nearby.soldierClassId).moraleFragility;
       nearby.morale = std::clamp(nearby.morale - kMoraleShockAllyDeath * fragility, 0.0f, 1.0f);
+    });
+
+    const FactionId attackerFaction = units_.at(attacker.parentUnit).factionId;
+    combatGrid_.forEachNear(attacker.position, kMoraleShockRadius, [&](SoldierId id) {
+      // The killer itself already got direct credit above (kMoraleBoostHitLanded,
+      // unconditional on every landed hit) -- this loop is for the boost
+      // *witnessing allies* feel, not a second helping for the killer.
+      if (id == attacker.id || allyKillBoosted[id]) return;
+      Soldier& nearby = soldiers_.at(id);
+      if (nearby.state == SoldierState::Dead) return;
+      if (units_.at(nearby.parentUnit).factionId != attackerFaction) return;  // only allies feel this
+      if ((nearby.position - attacker.position).length() > kMoraleShockRadius) return;
+      allyKillBoosted[id] = true;
+      const float fragility = soldierClasses_.at(nearby.soldierClassId).moraleFragility;
+      nearby.morale = std::clamp(nearby.morale + kMoraleBoostAllyKill * fragility, 0.0f, 1.0f);
     });
   }
 
@@ -556,17 +618,26 @@ void World::stepMorale(float dt) {
   //    into "everyone within a few meters is instantly broken," collapsing
   //    an entire multi-hundred-soldier line within a couple of ticks of the
   //    first few routs rather than the gradual spread the mechanism intends.
+  //
+  //    Also gated by routingShockCooldown: without it, a soldier stuck near
+  //    the *same* lingering routing ally (jammed in a crowd, see
+  //    crowdDragMultiplier) took this shock every single tick for as long as
+  //    proximity lasted -- a continuous drain, not "witnessing panic spread
+  //    startles you." Real panic contagion is a discrete realization that
+  //    doesn't re-strike every 0.2s from an unchanging situation.
   std::vector<bool> allyRoutingShocked(soldiers_.size(), false);
   for (const Soldier& routing : soldiers_) {
     if (routing.state != SoldierState::Routing) continue;
     const FactionId routingFaction = units_.at(routing.parentUnit).factionId;
-    combatGrid_.forEachNear(routing.position, [&](SoldierId id) {
+    combatGrid_.forEachNear(routing.position, kMoraleShockRadius, [&](SoldierId id) {
       if (id == routing.id || allyRoutingShocked[id]) return;
       Soldier& nearby = soldiers_.at(id);
       if (nearby.state == SoldierState::Dead || nearby.state == SoldierState::Routing) return;
+      if (nearby.routingShockCooldown > 0.0f) return;
       if (units_.at(nearby.parentUnit).factionId != routingFaction) return;
       if ((nearby.position - routing.position).length() > kMoraleShockRadius) return;
       allyRoutingShocked[id] = true;
+      nearby.routingShockCooldown = kRoutingShockCooldownSeconds;
       const float fragility = soldierClasses_.at(nearby.soldierClassId).moraleFragility;
       nearby.morale = std::clamp(nearby.morale - kMoraleShockAllyRouting * fragility, 0.0f, 1.0f);
     });
@@ -658,7 +729,7 @@ void World::stepMovement(float dt) {
         const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
         const float speed = soldierClass.baseSpeed * fatiguePenalty(soldier.fatigue) *
                              terrain_.at(soldier.position).moveCostMultiplier *
-                             crowdDragMultiplier(soldier, moveDirection);
+                             crowdDragMultiplier(soldier, moveDirection, /*excludeSameUnit=*/false);
         const float advance = std::min(speed * dt, distance);
         soldier.position = soldier.position + moveDirection * advance;
         soldier.facing = std::atan2(moveDirection.y, moveDirection.x);
@@ -683,7 +754,7 @@ void World::stepMovement(float dt) {
 
       const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
       const float speed = soldierClass.baseSpeed * terrain_.at(soldier.position).moveCostMultiplier *
-                           crowdDragMultiplier(soldier, fleeDirection);
+                           crowdDragMultiplier(soldier, fleeDirection, /*excludeSameUnit=*/false);
       soldier.position = soldier.position + fleeDirection * (speed * dt);
       soldier.facing = std::atan2(fleeDirection.y, fleeDirection.x);
       continue;
@@ -705,7 +776,7 @@ void World::stepMovement(float dt) {
       const Vec2 moveDirection = distance > kArrivalEpsilon ? toTarget * (1.0f / distance) : Vec2{1.0f, 0.0f};
       const float speed = soldierClass.baseSpeed * formationSpeedMultiplier(century.currentOrder.formationType) *
                            fatiguePenalty(soldier.fatigue) * terrain_.at(soldier.position).moveCostMultiplier *
-                           crowdDragMultiplier(soldier, moveDirection);
+                           crowdDragMultiplier(soldier, moveDirection, /*excludeSameUnit=*/true);
       const float advance = std::min(speed * dt, distance);
       if (distance > kArrivalEpsilon) {
         soldier.position = soldier.position + toTarget * (advance / distance);
@@ -739,7 +810,7 @@ void World::stepSeparation() {
   for (const Soldier& soldier : soldiers_) {
     if (soldier.state == SoldierState::Dead) continue;
     Vec2 accumulated{};
-    separationGrid_.forEachNear(soldier.position, [&](SoldierId otherId) {
+    separationGrid_.forEachNear(soldier.position, kMinSoldierSeparation, [&](SoldierId otherId) {
       if (otherId == soldier.id) return;
       const Soldier& other = soldiers_.at(otherId);
       if (other.state == SoldierState::Dead) return;
@@ -806,14 +877,33 @@ void World::recomputeFormationAnchors() {
 }
 
 void World::step(const std::vector<UnitStepInput>& inputs, float dt) {
+#ifdef OPENFIELD_PROFILE_STEP
+  auto t0 = std::chrono::steady_clock::now();
+#define OPENFIELD_LAP(name)                                                                         \
+  {                                                                                                  \
+    auto t1 = std::chrono::steady_clock::now();                                                     \
+    std::cerr << name << ": " << std::chrono::duration<double, std::milli>(t1 - t0).count() << "ms\n"; \
+    t0 = t1;                                                                                         \
+  }
+#else
+#define OPENFIELD_LAP(name)
+#endif
   const std::vector<bool> explicitlyAddressed = applyStepInputs(inputs);
   propagateOrders(explicitlyAddressed);
+  OPENFIELD_LAP("applyStepInputs+propagateOrders")
   stepCombat(dt);
+  OPENFIELD_LAP("stepCombat")
   stepMorale(dt);
+  OPENFIELD_LAP("stepMorale")
   stepMovement(dt);
+  OPENFIELD_LAP("stepMovement")
   stepFatigue(dt);
+  OPENFIELD_LAP("stepFatigue")
   stepSeparation();
+  OPENFIELD_LAP("stepSeparation")
   recomputeFormationAnchors();
+  OPENFIELD_LAP("recomputeFormationAnchors")
+#undef OPENFIELD_LAP
   ++tick_;
 }
 

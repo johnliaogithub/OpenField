@@ -92,16 +92,28 @@ class World {
   // authored "can't retreat" rule.
   float escapeBlockFraction(const Soldier& soldier) const;
 
-  // Speed multiplier (0..1) from how many living bodies -- any faction --
-  // are in a forward cone ahead of `soldier` along `moveDirection` (a unit
-  // vector), within a short radius. Used by stepMovement so pushing through
-  // a packed crowd (routing through a dense formation, advancing into a
+  // Speed multiplier (0..1) from how many living bodies are in a forward
+  // cone ahead of `soldier` along `moveDirection` (a unit vector), within a
+  // short radius. Used by stepMovement so pushing through a packed crowd
+  // (routing through a dense formation, chasing a target, advancing into a
   // contested space) costs speed instead of the previous all-or-nothing
   // behavior: a full-speed step attempted every tick, then shoved back by
   // stepSeparation, which could leave a soldier making near-zero net
   // progress -- functionally stuck -- for as long as the crowd around it
   // persisted. See docs/combat_formulas.md.
-  float crowdDragMultiplier(const Soldier& soldier, Vec2 moveDirection) const;
+  //
+  // `excludeSameUnit`: a soldier's own Century marching in coordinated
+  // lockstep isn't a crowd to push through -- everyone is moving the same
+  // way at the same time, nobody is actually in anyone's way. Without this,
+  // ordinary formation marching counted every rank ahead of you (your own
+  // file-mates, always present by construction) as "blockers", so rear
+  // ranks were perpetually dragged behind the front rank and a formation
+  // stretched into a teardrop the longer it marched. Pass true only for
+  // ordinary formation-slot-seeking Advancing; Routing and pursuit movement
+  // are not coordinated with anyone, so every nearby body -- including same
+  // Century soldiers who are themselves scattered, fighting, or otherwise
+  // not moving with you -- is a genuine obstacle there.
+  float crowdDragMultiplier(const Soldier& soldier, Vec2 moveDirection, bool excludeSameUnit) const;
 
   // Formation-slot bookkeeping only (never touches soldier.position): when a
   // soldier dies, every soldier behind it in the same file shifts one rank

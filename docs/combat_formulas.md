@@ -55,7 +55,18 @@ previous all-or-nothing behavior: a full-speed step attempted every tick,
 shoved back by `stepSeparation` afterward, which could leave a soldier
 making near-zero net progress -- functionally stuck -- for as long as the
 crowd around it persisted. Applies to both `Routing` flight and ordinary
-`Advancing` movement.
+`Advancing` movement -- except a soldier's own Century doesn't count as
+"crowd" while it's coordinated `Advancing` (`excludeSameUnit=true` for that
+call site only): everyone marching together in the same formation toward the
+same target isn't obstructing each other, and counting your own file-mate
+one rank ahead as a "blocker" -- which every non-front rank always has,
+purely by standing in formation -- dragged each rank progressively further
+behind the one ahead of it the longer a march went on, stretching a tidy
+rectangular formation into an ever-elongating teardrop with no bound. Front
+rank has nothing ahead of it and was never dragged, so the front stayed
+compact while the rear thinned out behind it. `Routing` and pursuit movement
+still count every nearby body, including same-Century ones -- those aren't
+moving in coordinated lockstep with you, so they're a real obstacle.
 
 **Pursuit.** A soldier in `Melee` whose target has started `Routing` isn't in
 a stable mutual lock anymore, so `stepMovement` lets it advance toward the
@@ -96,9 +107,19 @@ damage = base_weapon_damage * uniform(0.7, 1.3) * (1 - defender.armor_reduction)
   neighbor scan around the defender (living soldiers within 5 m,
   `kLocalSupportRadius`), classified ally-of-attacker vs ally-of-defender --
   not a separate O(n) pass.
-- A soldier only searches for a target (and can be attacked in melee) while
-  its Century's order is `Engage`; there is no opportunistic combat under
-  other orders.
+- A soldier only proactively searches for a target -- closing distance,
+  using a missile weapon -- while its Century's order is `Engage`. Without
+  an `Engage` order, it still fights back in pure self-defense if an enemy
+  is *already within melee range* (the search radius itself is capped to
+  `meleeRange` in that case, so this can never escalate into a new
+  `Throwing` engagement): being marched straight through, or past, a
+  point-blank enemy without reacting isn't realistic, and armies large
+  enough to have units still converging on each other (or executing some
+  other order) while others are already in contact need this to avoid
+  soldiers visibly walking past each other unharmed. This is deliberately
+  narrower than a real `Engage` order -- no pursuit, no missile use, no
+  acquiring anyone not already adjacent -- so it stays a reflex, not a
+  substitute for actually being ordered to fight.
 - `armorReduction` does double duty (a stand-in for both "hard to hit" and
   "hits don't hurt as much") until real stat tables replace these defaults.
 
@@ -114,6 +135,8 @@ fatigue), not a value any commander sets -- see `docs/architecture.md`.
 | `kMoraleShockHitTaken` | 0.08 | Morale lost by the soldier who was just hit. |
 | `kMoraleShockAllyDeath` | 0.05 | Morale lost by living allies within `kMoraleShockRadius` (6 m) of a fresh kill. |
 | `kMoraleShockAllyRouting` | 0.03 | Morale lost by living, non-routing allies within range of a soldier who was *already* Routing at the start of the tick. |
+| `kMoraleBoostHitLanded` | 0.04 | Morale *gained* by a soldier for landing a hit -- see below. |
+| `kMoraleBoostAllyKill` | 0.03 | Morale *gained* by living allies of the killer (not the killer itself, which already got credit above) within `kMoraleShockRadius` of a fresh kill. |
 | `kWaveringMoraleThreshold` | 0.35 | Below this: `kWaveringHitChancePenalty` (0.10) hit-chance penalty when attacking, and won't start a *new* engagement (an attack already underway continues). |
 | `kRoutMoraleThreshold` | 0.15 | Below this: `SoldierState::Routing` -- flees, ignores formation slot, doesn't fight. |
 | `kRallyMoraleThreshold` | 0.30 | Above this while Routing (and the Century isn't Broken): returns to `Forming`. Deliberately above the rout line to avoid flip-flopping right at the threshold. |
@@ -128,6 +151,28 @@ Notes on the mechanism, not just the numbers:
   tick*, not soldiers who just started routing this tick -- this keeps the
   cascade an order-independent single pass and makes panic visibly take a
   tick or two to spread, rather than an instant same-tick chain reaction.
+- Each soldier can only take an ally-routing shock once every
+  `kRoutingShockCooldownSeconds` (2.5s, `Soldier::routingShockCooldown`).
+  Without this, a soldier stuck near the *same* lingering routing ally (e.g.
+  crowd-jammed, unable to actually get away -- see `crowdDragMultiplier`)
+  took the shock every single 0.2s tick for as long as proximity lasted: a
+  continuous drain, not "witnessing panic spread startles you" (a discrete
+  realization that doesn't re-strike every tick from an unchanging
+  situation). This was the dominant driver of an unrealistically fast whole-
+  army rout: soldiers who were never even hit were routing within seconds of
+  first contact purely from proximity to one routing neighbor. Measured on
+  `scripts/run_battle.py`'s scenario (seed 1): before this fix, ~95% of the
+  losing side was routing within 20-26s of first contact, with only ~12-15%
+  casualties taken by that point. After, sustained real fighting (melee
+  peaking near 100 simultaneous engagements) continues for roughly 80s
+  before routing becomes dominant, and morale measurably recovers afterward
+  as combat tapers off. Total losing-side casualties by battle's end also
+  rose as a result (to roughly 55-60% in that same scenario) -- higher than
+  the historical reference below, since more actual fighting now happens
+  before routing takes over rather than most losses coming from being cut
+  down mid-flight; a further calibration pass (e.g. narrowing the
+  `moraleFragility` gap between factions) would be the next lever if that
+  needs tightening further.
 - `Broken` is sticky in v1: once triggered there's no code path back to a
   non-Broken state for that Century. A real historical unit essentially never
   reconstitutes mid-battle once it's gone, so this is a reasonable simplification, not
@@ -135,6 +180,33 @@ Notes on the mechanism, not just the numbers:
 - Rally is blocked while the soldier's own Century is Broken, even if that
   soldier's individual morale recovers -- consistent with "the unit is gone,"
   not "this one soldier feels braver."
+- **Morale isn't only ever drained.** `kMoraleBoostHitLanded` fires for
+  every soldier who lands a hit (every `CombatEvent` is already a landed
+  hit; nothing needed for misses), and `kMoraleBoostAllyKill` for living
+  allies of the killer near a fresh kill (same once-per-tick saturation cap
+  as the negative ally shocks, and excludes the killer itself, which already
+  got direct credit). Before these existed, morale had a downside for
+  whoever was taking damage but nothing on the other side of the same
+  exchange to offset it -- in a fight between two evenly matched forces,
+  *both* sides only ever trended toward routing, regardless of which one was
+  actually winning a given local exchange, which is why identical forces
+  along a long symmetric front (e.g. two full Legions facing off) routed
+  everywhere roughly together rather than the side actually losing a local
+  fight breaking while the side actually winning it held its ground.
+  Verified two ways: a C++ regression test (`test_morale.cpp`) confirms a
+  decisively stronger side ends a fight with higher average morale than the
+  weaker side, not just a symmetric mutual decline; and on a real
+  Roman-vs-Warband battle (`scripts/run_battle.py`'s scenario, seed 1) the
+  winning (Roman) side's average morale now stays at ~0.99-1.00 for the
+  *entire* battle, including while heavily engaged, rather than drifting
+  down like the losing side's does.
+- **This is the engine's ground truth; it isn't the only morale a policy
+  ever sees.** `OpenFieldParallelEnv(shared_century_morale=True)` (the
+  default) reports a Century's `avg_morale` as a single tactical value --
+  nearby enemy/friendly troop density, not this event-driven psychological
+  simulation -- instead, everywhere a Century's morale appears in
+  observations. The engine itself, and everything in this section, is
+  unaffected either way; see `docs/architecture.md`.
 
 `SoldierClass.moraleFragility` (default 1.0) multiplies every shock magnitude
 above (not regen) for that soldier. This is the mechanism M6's per-faction
