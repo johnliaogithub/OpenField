@@ -150,7 +150,7 @@ func _finish() -> void:
 	var left: Array = shown.fighting
 	hud.show_ending(
 		String(shown.result).capitalize(),
-		"You kept %d men fighting, the enemy %d." % [left[0], left[1]]
+		"You kept %d men fighting, the enemy %d.\nTheir plan: %s." % [left[0], left[1], shown.enemy_plan]
 	)
 	if shown.result != "draw":
 		army.cheer(0 if shown.result == "victory" else 1)

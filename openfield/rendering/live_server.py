@@ -155,6 +155,7 @@ class LiveServer:
             "log": self._new_log(),
             "fighting": [session.fighting(PLAYER), session.fighting(ENEMY)],
             "result": session.result,
+            "enemy_plan": session.enemy_setup.title if session.result else "",
         }
 
     def _strength(self, unit_id: int) -> dict:

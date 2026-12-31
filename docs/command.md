@@ -49,6 +49,8 @@ gives no advantage and the river can be walked through.
 
 ## Key decisions
 
+What was turned down, and why, is in `docs/decisions.md`.
+
 **Officers name places, not coordinates.** An officer answers
 `{"action": "attack", "place": "enemy_left", "report": "...", "wake": "nothing", "memory": "..."}`. Small models are
 poor at map coordinates and good at picking from a list. The list is sent as a
@@ -107,6 +109,23 @@ flowchart TD
     D -- yes --> F[Attack the side] --> B
 ```
 
+**The enemy has a secret plan.** The seed picks one of six plans and a starting
+line 160 to 260 m away (`openfield/command/enemy.py`). The end screen names the
+plan. It's all rules, no model. `--enemy-plan bait` chooses one, `--seed` replays
+a whole battle.
+
+| Plan | What he does | A way to beat it |
+|---|---|---|
+| `gang_up` | Hits your centre from the front and one side | Hit the wing going round |
+| `dig_in` | Stands on the hill, comes down after 4 minutes | Go up together, against one wing |
+| `pincers` | Wings go round your ends, the centre waits | Go for the lone centre |
+| `heavy_wing` | Two wings on one of yours, the third stays back | Go for the one left behind |
+| `bait` | The centre comes out, then turns back | Don't follow it |
+| `reserve` | The centre waits, then goes for your weakest wing | Win before it arrives |
+
+A waiting wing turns to face anyone within 100 m, and attacks anyone within 40 m
+or fighting a friend within 75 m. After 8 minutes everyone attacks.
+
 **Any OpenAI-compatible server works.** llama.cpp on a laptop, vLLM on a
 training GPU. vLLM picks a LoRA adapter by model name, so a trained personality
 is one string: `Officer(model="gaius-v1")`.
@@ -136,8 +155,7 @@ a side he moves to `left_of_enemy_centre`, wakes on `arrived`, then attacks.
 are attacking, so joining a friend head on is his own mistake (a bandage, see the
 roadmap). Below him, soldiers
 walk round friendly blocks and wait their turn behind a fight, but can still be
-crushed together, and crushed men fight worse (`docs/combat_formulas.md`). The
-scripted enemy flanks too.
+crushed together, and crushed men fight worse (`docs/combat_formulas.md`).
 
 **Attacking men leave the ranks, holding men don't.** Under an attack order a man
 steps up to an enemy within 3 m if the way is clear and there's room to fight.
@@ -146,15 +164,7 @@ within reach. Before this, any unit with an enemy within 20 m charged, whatever
 its orders. The switch is the order's `aggression`, which factions could later
 set differently.
 
-Battles won with officers who stick to the plan, 2026-12-30 (8 each):
-
-| Plan | Won |
-|---|---|
-| Centre holds, wings attack its enemy once it's fighting | 8 |
-| Wings go round, everyone attacks the enemy centre at once | 1 |
-| Each straight ahead | 1 |
-| Everyone piles onto the centre (measured before the last holding fix) | 0 |
-| Hold and never react | 0 |
+How ways of playing do against each enemy plan is in `docs/decisions.md`, number 12.
 
 Two equal lines trade blows evenly for about five minutes, then a tiny edge
 decides it, often that one side set off later and is fresher.
@@ -238,6 +248,12 @@ classDiagram
     class ScriptedEnemy {
         +orders()
     }
+    class EnemySetup {
+        +plan
+        +line
+        +pick(seed)
+        +spots()
+    }
     class LineCenturionPolicy {
         +act(agent, observation)
         -help_sister()
@@ -260,6 +276,7 @@ classDiagram
     CommandViewer --> SoldierSprites : men by facing
     GameSession *-- CommandStaff
     GameSession *-- ScriptedEnemy
+    ScriptedEnemy --> EnemySetup : follows
     GameSession *-- LineCenturionPolicy
     GameSession *-- OpenFieldParallelEnv
     CommandStaff o-- "3" Officer

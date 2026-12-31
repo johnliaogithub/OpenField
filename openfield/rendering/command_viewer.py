@@ -418,7 +418,7 @@ class CommandViewer:
         shade = pygame.Surface(self.map_rect.size, pygame.SRCALPHA)
         shade.fill((24, 18, 12, 120))
         self.screen.blit(shade, (0, 0))
-        box = pygame.Rect(0, 0, 460, 190)
+        box = pygame.Rect(0, 0, 460, 216)
         box.center = self.map_rect.center
         pygame.draw.rect(self.screen, PARCHMENT, box, border_radius=10)
         pygame.draw.rect(self.screen, GOLD, box, 3, border_radius=10)
@@ -430,8 +430,9 @@ class CommandViewer:
             f"You kept {self.session.fighting(PLAYER)} men fighting, "
             f"the enemy {self.session.fighting(ENEMY)}."
         )
-        for text, y in ((stats, 126), ("Press Esc to leave the field", 154)):
-            image = self.text.render(text, True, INK if y == 126 else FAINT)
+        plan = f"Their plan: {self.session.enemy_setup.title}."
+        for text, y in ((stats, 126), (plan, 152), ("Press Esc to leave the field", 180)):
+            image = self.text.render(text, True, INK if y < 180 else FAINT)
             self.screen.blit(image, image.get_rect(center=(box.centerx, box.top + y)))
 
     # -- the panel -----------------------------------------------------------

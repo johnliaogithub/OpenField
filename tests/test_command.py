@@ -7,6 +7,7 @@ from concurrent.futures import Future
 
 import pytest
 from openfield.command.backends import Answer, KeywordBackend
+from openfield.command.enemy import EnemySetup
 from openfield.command.officer import ROSTER, Trigger, parse_decision
 from openfield.command.staff import addressed_wings
 from openfield.game import PLAYER, GameSession
@@ -32,7 +33,8 @@ class HeldBackend:
 
 
 def _session(backend, **kwargs) -> GameSession:
-    return GameSession(backend, seed=3, soldiers_per_century=16, **kwargs)
+    enemy = EnemySetup("gang_up", "straight")
+    return GameSession(backend, seed=3, soldiers_per_century=16, enemy=enemy, **kwargs)
 
 
 def _run(session: GameSession, seconds: int) -> None:

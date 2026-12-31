@@ -17,6 +17,7 @@ import random
 import sys
 from pathlib import Path
 
+from openfield.command.enemy import PLANS, EnemySetup
 from openfield.command.providers import SetupError, add_arguments, connect
 from openfield.game import GameSession
 
@@ -29,7 +30,10 @@ def main() -> None:
     parser.add_argument(
         "--no-model", action="store_const", const="keyword", dest="provider", help="no model at all"
     )
-    parser.add_argument("--seed", type=int, help="replay the same enemy plan")
+    parser.add_argument("--seed", type=int, help="replay the same battle")
+    parser.add_argument(
+        "--enemy-plan", choices=tuple(PLANS), help="choose his plan instead of being surprised"
+    )
     parser.add_argument("--speed", type=float, default=4.0, help="sim seconds per real second")
     parser.add_argument("--enemy", default="roman_legion", help="a config/factions/*.yaml name")
     parser.add_argument("--record", type=Path, help="append every decision to this .jsonl file")
@@ -44,9 +48,11 @@ def main() -> None:
         backend = connect(args.provider, args.model, args.url)
     except SetupError as problem:
         sys.exit(str(problem))
+    seed = args.seed if args.seed is not None else random.randrange(1_000_000)
     session = GameSession(
         backend,
-        seed=args.seed if args.seed is not None else random.randrange(1_000_000),
+        seed=seed,
+        enemy=EnemySetup.pick(seed, args.enemy_plan),
         enemy_faction=args.enemy,
         soldiers_per_century=args.soldiers,
         record_to=args.record,
@@ -64,7 +70,7 @@ def main() -> None:
         CommandViewer(session, speed=args.speed).run()
     session.staff.finish()
     if session.result:
-        print(session.result)
+        print(f"{session.result}. The enemy's plan: {session.enemy_setup.title}. Seed {seed}.")
 
 
 if __name__ == "__main__":

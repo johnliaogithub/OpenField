@@ -7,11 +7,13 @@ import numpy as np
 import pytest
 from openfield.command.backends import Answer, KeywordBackend
 from openfield.command.battlefield import RIVER_FIELD
+from openfield.command.enemy import EnemySetup, Move
 from openfield.command.officer import (
     HERE,
     HOLD_HERE,
     NOTHING,
     ROSTER,
+    WINGS,
     Decision,
     Force,
     Situation,
@@ -47,9 +49,10 @@ class Scripted:
 
 
 def battle(backend, soldiers=20, enemy_waits=True):
-    session = GameSession(backend, seed=1, soldiers_per_century=soldiers, wait_for_model=True)
-    if enemy_waits:
-        session._enemy._start_s = 1e9
+    enemy = EnemySetup("gang_up", "straight", start_s=1e9 if enemy_waits else 25.0)
+    session = GameSession(
+        backend, seed=1, soldiers_per_century=soldiers, wait_for_model=True, enemy=enemy
+    )
     return session
 
 
@@ -68,29 +71,31 @@ def test_missing_alarm_or_note_never_loses_an_order():
     assert decision.order == f"move {spot}"  # that's empty ground
 
 
-@pytest.mark.parametrize(("side", "sign"), [("left_of", 1), ("right_of", -1)])
-def test_a_flank_attack_in_two_steps(side, sign):
-    def gaius(request):
-        if request.officer.name != "Gaius":
+@pytest.mark.parametrize(("name", "wing", "sign"), [("Marcus", "left", 1), ("Gaius", "right", -1)])
+def test_a_flank_attack_in_two_steps(name, wing, sign):
+    beside = f"{wing}_of_enemy_{wing}"  # the open end of their line
+
+    def answer(request):
+        if request.officer.name != name:
             return None
         if request.trigger is Trigger.AWAITED:
-            return "attack", "enemy_centre", NOTHING, ""
-        return "move", f"{side}_enemy_centre", "arrived", "Going round, then attack enemy_centre."
+            return "attack", f"enemy_{wing}", NOTHING, ""
+        return "move", beside, "arrived", "Going round, then attack."
 
-    backend = Scripted(gaius)
+    backend = Scripted(answer)
     session = battle(backend)
-    staff, post = session.staff, session.staff.posts[2]
-    staff.send_order("Gaius, take them in the side")
-    run(session, 400, until=lambda: Trigger.AWAITED in backend.triggers("Gaius"))
-    enemy = np.array(session.env.fighting_position(staff.enemy_ids["centre"]))
+    staff, post = session.staff, session.staff.posts[WINGS.index(wing)]
+    staff.send_order(f"{name}, take them in the side")
+    run(session, 400, until=lambda: Trigger.AWAITED in backend.triggers(name))
+    enemy = np.array(session.env.fighting_position(staff.enemy_ids[wing]))
     here = np.array(session.env.fighting_position(post.unit_id))
-    assert sign * (here - enemy)[1] > 25  # out beyond the right flank, level with him
-    assert abs((here - enemy)[0]) < 20
+    assert sign * (here - enemy)[1] > 25  # out beyond his flank, level with him
+    assert abs((here - enemy)[0]) < 26  # he turned to face them, which moves his middle
     prompt = backend.asked[-1].messages[-1]["content"]
-    assert 'Your note to yourself: "Going round, then attack enemy_centre."' in prompt
-    assert f"has happened: you have arrived at {side}_enemy_centre." in prompt
+    assert 'Your note to yourself: "Going round, then attack."' in prompt
+    assert f"has happened: you have arrived at {beside}." in prompt
     run(session, 10)
-    assert post.decision.order == "attack enemy_centre"
+    assert post.decision.order == f"attack enemy_{wing}"
 
 
 def test_waiting_for_a_friend_to_engage():
@@ -197,9 +202,7 @@ def test_going_beside_an_enemy_who_gives_chase_is_not_a_race_off_the_map() -> No
     session = battle(
         Scripted(lambda r: ("move", "left_of_enemy_left", NOTHING, "")), enemy_waits=False
     )
-    session._enemy._start_s = 5.0
-    session._enemy._plan = dict.fromkeys(("left", "centre", "right"), "left")
-    session._enemy._charging = True
+    session._enemy._decide = lambda wing: Move(target="left")
     session.staff.send_order("Marcus, go round their left")
     for _ in range(350):
         session.advance()

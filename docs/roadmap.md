@@ -6,11 +6,14 @@ The goal: a game where you command by writing, and AI officers down the chain
 interpret, improvise and sometimes disobey. The first playable version is
 described in `docs/command.md`. Ideas for after it:
 
-- **Limited vision.** You and each officer see only what's nearby, plus what
-  riders report. This is what makes reserves worth keeping, and what lets an
+- **Fog of war, a core part of the game, not an extra.** You and each officer
+  see only what's nearby, plus what riders report. This is what makes reserves worth keeping, and what lets an
   officer know better than you. `CommandStaff.situation()` is where to filter;
   the map needs the same filter. Officers should then be asked again whenever
   an enemy *first comes into sight*.
+- **Scouts as real units**, with fog of war. You send them out, they can be seen,
+  chased and killed, and what they report is late and may be wrong. The enemy's
+  secret plan (`openfield/command/enemy.py`) is what they'd be finding out.
 - **Acting without permission.** Riders already take time. With limited
   vision, officers will have to change the plan before you can answer, and
   will sometimes be wrong.

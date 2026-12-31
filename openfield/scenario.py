@@ -35,6 +35,9 @@ class ScenarioSpec:
     # Also give each Cohort its own agent (`cohort_<faction>_<index>`), so an
     # officer can command it. Off by default: Cohort is then a pass-through.
     command_cohorts: bool = False
+    # Where each faction's Cohorts start, as (x, y), instead of in a line. None
+    # for a faction keeps the line.
+    cohort_spots: tuple[tuple[tuple[float, float], ...] | None, ...] | None = None
 
 
 def resolve_faction_configs(spec: ScenarioSpec) -> list[FactionConfig]:
@@ -77,7 +80,12 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
 
         century_index = 0
         for cohort_index in range(spec.cohorts_per_faction):
-            cohort_anchor = legion_formation.slot_world_position(0, cohort_index)
+            spots = spec.cohort_spots[faction_index] if spec.cohort_spots else None
+            cohort_anchor = (
+                core.Vec2(*spots[cohort_index])
+                if spots
+                else legion_formation.slot_world_position(0, cohort_index)
+            )
             cohort = world.add_unit(faction, core.Echelon.Cohort, legion)
             if spec.command_cohorts:
                 agent_to_unit[make_agent_id(core.Echelon.Cohort, faction_index, cohort_index)] = (
