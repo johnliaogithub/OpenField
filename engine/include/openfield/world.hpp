@@ -92,6 +92,20 @@ class World {
   // authored "can't retreat" rule.
   float escapeBlockFraction(const Soldier& soldier) const;
 
+  // Whether a fleeing man has anywhere to run. If enemies block the way he's
+  // heading, turns him toward the nearest gap; false if there isn't one.
+  bool findWayOut(Soldier& soldier) const;
+
+  // 0 = room to fight, 1 = jammed against his own side. See docs/combat_formulas.md.
+  float crushFraction(const Soldier& soldier) const;
+  bool comradeBetween(const Soldier& soldier, const Soldier& enemy) const;
+  bool hasRoomToFight(const Soldier& soldier, const Soldier& enemy) const;
+  // The nearest enemy an attacking man should leave his place to fight, if any.
+  SoldierId enemyToStepUpTo(const Soldier& soldier) const;
+  bool mustWaitBehindComrade(const Soldier& soldier, Vec2 moveDirection) const;
+  void turnToward(Soldier& soldier, float facing, float dt) const;
+  Vec2 detourAroundFriends(const Soldier& soldier, Vec2 moveDirection) const;
+
   // Speed multiplier (0..1) from how many living bodies are in a forward
   // cone ahead of `soldier` along `moveDirection` (a unit vector), within a
   // short radius. Used by stepMovement so pushing through a packed crowd
@@ -141,6 +155,7 @@ class World {
   std::vector<CombatEvent> tickEvents_;
   SpatialGrid combatGrid_;
   SpatialGrid separationGrid_;
+  std::vector<char> wasHeld_;  // each soldier's `held` as of last tick
   RNG rng_;
   uint64_t tick_ = 0;
   std::vector<Echelon> commandedEchelons_;

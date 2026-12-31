@@ -17,14 +17,52 @@ described in `docs/command.md`. Ideas for after it:
 - **Trained personalities.** One LoRA adapter per officer, trained on different
   rewards (more for kills, or for keeping men alive). Decisions are already
   recorded with their kills and losses, and `Officer.model` selects an adapter.
+- **Brutality like *Battle Brothers*, in the rules as well as the pictures.**
+  Losses should hurt and last. Ideas to choose from: wounds that weaken a man or
+  an officer for good, armour that breaks before the body does, severed limbs
+  and heads, men who panic at the sight of it, veterans you can't easily replace.
+- **A campaign where generals die for good.** Battles are linked, survivors carry
+  on, and an officer killed in battle is gone forever. Officers aren't on the
+  field at all today, so first they need a body that can be hit.
+- **Generals who improve with experience, through LoRA.** An officer's adapter is
+  trained further on his own recorded decisions and how they turned out, so a
+  veteran really is better and losing him costs something. Open questions: when
+  to train (between battles?), whether a player's computer can, and how to check
+  he got better and not just different.
 - **Asking officers on a regular timer**, as well as on events, once models
   are fast enough.
 - **Fast enough for ordinary computers.** Officers should decide quickly with
   the whole game running on a player's own machine.
 - **Game speed choices** suited to slower and faster typists.
 - **Officers that see the map** (a vision model) instead of a text summary.
-- **Language models below the officers**, down to Centurions.
+- **Language models below the officers**, down to Centurions. Today they follow
+  rules, including helping the Cohort's other Century. Six Centurions a side is
+  too many calls for free hosted models; this needs a small local one.
 - **Places that matter**: high ground, a river that has to be crossed.
+- **Real coordination between officers.** Today each officer is just told what
+  his friends are attacking, so piling onto a friend counts as his own mistake.
+  That's a bandage: he learns it for free and instantly, two officers ordered at
+  the same moment can't know each other's choice, and nobody can agree a plan.
+  Ideas: riders between officers, one officer asking another for help, the
+  General's plan shared with all, and only knowing what they can see.
+- **Bigger armies.** Set with `--soldiers`. Drawing work on the processor is
+  small, but the battle itself takes about 23 ms per simulated second for 960
+  men fighting, 100 ms for 2,400 and 200 ms for 4,800 (worst 370), all on one
+  core. At 4x speed the limit is 250 ms. Next: find the slow part of
+  `World::step` and spread it over several cores.
+- **Better use of interruptions.** Officers sometimes set a pointless alarm (a
+  timer that changes nothing) or act before the one they were waiting for. Seen
+  mostly with small models. Ideas: better prompt examples, scoring with
+  `eval_officers.py --cases wake`, more kinds of alarm, or LoRA training on it.
+- **Looser formations, by faction.** Men are tied to a slot in a rectangle, so
+  nobody goes through the gap between a Cohort's two Centuries, and a wide line
+  doesn't wrap round a narrow one. Men should be able to leave their slot when
+  there's an opening, more or less readily by faction: warbands pour through
+  gaps and round edges, legionaries mostly keep the line. Leaving it should cost
+  something (exposed sides, less support from comrades).
+- **Even fights are a coin on its edge.** Two equal lines doing the same thing
+  trade blows evenly for about five minutes, then a tiny edge (often whoever set
+  off later, being fresher) snowballs into a rout. Something should soften it.
 
 # Explicitly out of scope for v1
 

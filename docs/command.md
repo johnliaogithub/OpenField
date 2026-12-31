@@ -18,6 +18,31 @@ python scripts/play.py --no-model    # or: simple keyword officers, no server
 anywhere inside it, and `models/Qwen3.5-2B-Q4_K_M.gguf` from
 [unsloth/Qwen3.5-2B-GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF).
 
+### Hosted models
+
+Bigger, faster officers from a hosted service. Create a key, then:
+
+```bash
+# put your key after GROQ_API_KEY= in .env.local (git-ignored), then:
+python scripts/play.py --provider groq
+python scripts/play.py --provider groq --model openai/gpt-oss-20b
+```
+
+| `--provider` | Key | Default model | Free limits (checked 2026-12-30) |
+|---|---|---|---|
+| `groq` | [GROQ_API_KEY](https://console.groq.com/keys) | `openai/gpt-oss-120b` | 10 requests a minute, 100 a day, per model |
+| `openrouter` | [OPENROUTER_API_KEY](https://openrouter.ai/settings/keys) | `z-ai/glm-5.3:free` | shown on your OpenRouter account |
+
+On OpenRouter, pick a model that supports structured outputs. Keys are read
+only from the environment. Your orders and the officers' situation reports are
+sent to the service. A battle takes about 20 requests, most of
+them within one real minute at 4x speed, which is over Groq's limit for one
+model. So when a model hits its limit the game moves on to `gpt-oss-20b`, then
+`qwen3.8-27b`, until the first one is available again. `--model` turns that off
+and uses only the model you name. If every model is over its limit for more
+than 10 seconds, the log says so and the officer keeps doing what he was doing. To add a service, add it to `HOSTED` in
+`openfield/command/providers.py`.
+
 You command Marcus (left, cautious), Titus (centre, dutiful) and Gaius (right,
 bold). Places: riverbank, hill, farm, camp. Places are labels for now: a hill
 gives no advantage and the river can be walked through.
@@ -25,7 +50,7 @@ gives no advantage and the river can be walked through.
 ## Key decisions
 
 **Officers name places, not coordinates.** An officer answers
-`{"action": "attack", "place": "enemy_left", "report": "..."}`. Small models are
+`{"action": "attack", "place": "enemy_left", "report": "...", "wake": "nothing", "memory": "..."}`. Small models are
 poor at map coordinates and good at picking from a list. The list is sent as a
 JSON schema, so the server cannot return a place that doesn't exist.
 `CommandStaff.locate()` turns the name into coordinates every second, so
@@ -43,15 +68,117 @@ between, Centurions fight on their own. Add triggers in
 
 **Riders go to whoever the order names**, or to everyone if it names nobody.
 Each officer is also told who he is, so in "left hold, right attack" both get
-the full text and each picks out his part.
+the full text and each picks out his part. An officer who is only the destination
+("Gaius, move to Titus") gets no rider. Joining a friend means standing about
+35 m beside him, and following him if he moves.
+
+**Wings sharing a place line up.** The first one there keeps the spot; the
+others stand 35 m to either side, keeping left on the left where there is room. Attacks on
+the same enemy are the exception and still converge.
+
+**Nobody retreats through the enemy.** Officers get words, not a map, so the
+geometry is worked out for them: a place is marked "past enemy_centre" when he's
+in the way, and "Your ways back" lists the places that really lead away from the
+enemy. Small models still slip, so `officer.sensible()` checks the answer when it
+arrives. A retreat through the enemy goes to the nearest way back instead, or he
+stands if there is none, and his report says so. You can still order an advance
+through the enemy by naming the place. Test with `eval_officers.py --cases retreat`.
 
 **Disobedience belongs to officers.** `LineCenturionPolicy` always carries out
 its Cohort's order. `CenturionPolicy`, which disobeys at random, is still used
 by the non-game scripts.
 
+**Centurions look after each other.** A Cohort is two Centuries side by side, so
+when it meets the enemy at an angle only one of them gets a fight. A Century told
+to hold that has nobody within 30 m of its own swings, as a block, into the side
+of the enemy its sister is fighting, if that enemy is within 35 m of its post.
+Then it goes back. With an enemy of its own nearby it stays put. These are rules
+in `LineCenturionPolicy._help_sister()`, not a language model: six more model
+calls a side would use up a free daily allowance within a battle or two.
+
+```mermaid
+flowchart TD
+    A[Told to hold] --> B{Enemy of his own<br/>within 30 m?}
+    B -- yes --> S[Stand fast at his post]
+    B -- no --> C{Sister fighting an enemy<br/>within 35 m of his post?}
+    C -- no --> S
+    C -- yes --> D{Out to that enemy's side?}
+    D -- not yet --> E[March round, in formation] --> B
+    D -- yes --> F[Attack the side] --> B
+```
+
 **Any OpenAI-compatible server works.** llama.cpp on a laptop, vLLM on a
 training GPU. vLLM picks a LoRA adapter by model name, so a trained personality
 is one string: `Officer(model="gaius-v1")`.
+
+**The scenery is only paint.** The hill, trees, fields and river are drawn by
+`battlefield_art.py` and change nothing in the fight. Sparks and the push and
+pull in melee are also drawn by the window; only a quarter of ordinary blows
+get a spark, so the men stay visible. All of it is generated in code, so there
+are no image files.
+
+**Officers work in steps: an action, one alarm, a note.** A flank is two moves,
+so an officer answers with what to do now, `wake` (the one thing he wants to be
+asked again for: he has arrived, a friend is fighting, or 15/30/60 seconds) and
+`memory` (a note to himself, shown to him next time). A new order, enemy contact,
+heavy losses or the destruction of his target always reach him as well. To strike
+a side he moves to `left_of_enemy_centre`, wakes on `arrived`, then attacks.
+
+- Alarms ring at most every 10 s, and only things that haven't happened are offered.
+- An order from the General beats anything the officer was mulling over himself.
+  (Until 2026-12-30 such a thought could silently cancel an order still on its way.)
+- Waking up and carrying on as before sends no rider.
+- Cost: about 13 questions a battle with keyword officers, 18+ in a real Groq
+  battle, up to 75 if every officer always sets the shortest timer. Groq's free
+  tier gives about 100 a day per model.
+
+**Soldiers avoid each other by themselves.** Each officer is told what his friends
+are attacking, so joining a friend head on is his own mistake (a bandage, see the
+roadmap). Below him, soldiers
+walk round friendly blocks and wait their turn behind a fight, but can still be
+crushed together, and crushed men fight worse (`docs/combat_formulas.md`). The
+scripted enemy flanks too.
+
+**Attacking men leave the ranks, holding men don't.** Under an attack order a man
+steps up to an enemy within 3 m if the way is clear and there's room to fight.
+A unit that holds stays on its line, throws its javelins and fights what comes
+within reach. Before this, any unit with an enemy within 20 m charged, whatever
+its orders. The switch is the order's `aggression`, which factions could later
+set differently.
+
+Battles won with officers who stick to the plan, 2026-12-30 (8 each):
+
+| Plan | Won |
+|---|---|
+| Centre holds, wings attack its enemy once it's fighting | 8 |
+| Wings go round, everyone attacks the enemy centre at once | 1 |
+| Each straight ahead | 1 |
+| Everyone piles onto the centre (measured before the last holding fix) | 0 |
+| Hold and never react | 0 |
+
+Two equal lines trade blows evenly for about five minutes, then a tiny edge
+decides it, often that one side set off later and is fresher.
+
+**The 3D view is a separate program.** `--view 3d` opens a Godot window
+(`game/`). Python still runs the battle and sends the window every soldier's
+position once per simulated second; the window glides between them and sends
+back typed orders (`openfield/rendering/live_server.py`). Training never loads
+it. The hill and river are still only scenery. Soldiers are animated on the
+graphics card from one texture of poses (`game/army.gd`), because 960
+separately animated characters would be too slow.
+
+`--quality low|medium|high` (default low) controls shadows, grass and detail;
+`--soldiers` sets the men per Century. The window is limited to 30 frames a
+second. On WSL it runs as a Windows program, from a copy in
+`%LOCALAPPDATA%\OpenField`: WSL's own 3D driver crashed and the computer froze
+when we tried it. The soldiers are
+"Roman Legionary" by vinish.dev (CC BY 4.0, credit required) with fighting and
+dying animations by Quaternius (CC0); see `game/art/soldiers/CREDITS.txt`. The
+scenery is by Kay Lousberg (KayKit), CC0.
+
+`game/tools/bake_soldier.gd` turns the downloads into one small file with three
+levels of detail (5,978, 1,781 and 462 triangles). Python sends one position per
+man per simulated second; the graphics chip does all movement in between.
 
 **One session object for play and training.** `GameSession` has no window and
 no clock. `wait_for_model=True` makes the simulation wait for answers, so the
@@ -113,6 +240,7 @@ classDiagram
     }
     class LineCenturionPolicy {
         +act(agent, observation)
+        -help_sister()
     }
     class OpenFieldParallelEnv {
         +step(actions)
@@ -125,6 +253,11 @@ classDiagram
         +soldier_table()
     }
     CommandViewer --> GameSession : draws, sends orders
+    LiveServer --> GameSession : advances, sends orders
+    LiveServer ..> GodotWindow : one JSON line per second
+    GodotWindow ..> LiveServer : typed orders, speed
+    CommandViewer --> Ground : painted field
+    CommandViewer --> SoldierSprites : men by facing
     GameSession *-- CommandStaff
     GameSession *-- ScriptedEnemy
     GameSession *-- LineCenturionPolicy
@@ -192,7 +325,12 @@ far, on a laptop CPU:
 | Qwen3.5 4B, first version of the prompt | 16/20 | 12 s alone |
 
 The prompt was adjusted after seeing these same 20 orders, so expect somewhat
-worse on orders it hasn't met.
+worse on orders it hasn't met. With `--provider groq` a run uses 20 of the day's
+100 requests and takes a few minutes, because it waits out the per-minute limit.
+
+`--cases ally` asks 16 more about going to a fellow officer ("Marcus, regroup
+with Titus"). The 2B model gets 12: 6 of the 8 the prompt was tuned on and 6 of
+the 8 it wasn't.
 
 `play.py --record decisions.jsonl` (or `GameSession(record_to=...)`) writes one
 line per decision: the full prompt, the answer, and the kills and losses that

@@ -1,0 +1,10 @@
+legionary.res is built by tools/bake_soldier.gd from:
+
+"Roman Legionary" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+Changed: simplified, recoloured, given a drawn sword, and moved to new animations.
+This credit must stay with the game wherever it's shared.
+
+Universal Animation Library 1 and 2 by Quaternius (https://quaternius.com), CC0
+
+Knight.glb and Rogue_Hooded.glb are KayKit's, see LICENSE.txt.

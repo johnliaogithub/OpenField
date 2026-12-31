@@ -1,9 +1,13 @@
 """Command a battle by typing orders to three officers.
 
-scripts/serve_officers.sh          # in one terminal
-python scripts/play.py             # in another
+scripts/serve_officers.sh                     # in one terminal
+python scripts/play.py                        # in another
 
-python scripts/play.py --no-model  # simple keyword officers, no server
+python scripts/play.py --provider groq        # hosted, needs GROQ_API_KEY
+python scripts/play.py --provider openrouter  # hosted, needs OPENROUTER_API_KEY
+python scripts/play.py --no-model             # simple keyword officers, no server
+
+Add --view 3d for the 3D battlefield (needs Godot, see docs/command.md).
 """
 
 from __future__ import annotations
@@ -11,47 +15,53 @@ from __future__ import annotations
 import argparse
 import random
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-from openfield.command.backends import ChatBackend, KeywordBackend
+from openfield.command.providers import SetupError, add_arguments, connect
 from openfield.game import GameSession
-from openfield.rendering.command_viewer import CommandViewer
-
-
-def server_is_up(url: str) -> bool:
-    try:
-        with urllib.request.urlopen(f"{url.rstrip('/')}/models", timeout=3):
-            return True
-    except (urllib.error.URLError, OSError):
-        return False
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--no-model", action="store_true", help="keyword officers, no server")
-    parser.add_argument("--url", default="http://127.0.0.1:8080/v1")
+    add_arguments(parser)
+    parser.add_argument(
+        "--no-model", action="store_const", const="keyword", dest="provider", help="no model at all"
+    )
     parser.add_argument("--seed", type=int, help="replay the same enemy plan")
     parser.add_argument("--speed", type=float, default=4.0, help="sim seconds per real second")
     parser.add_argument("--enemy", default="roman_legion", help="a config/factions/*.yaml name")
     parser.add_argument("--record", type=Path, help="append every decision to this .jsonl file")
+    parser.add_argument("--view", choices=("2d", "3d"), default="2d", help="flat map or 3D")
+    parser.add_argument(
+        "--quality", choices=("low", "medium", "high"), default="low", help="3D only"
+    )
+    parser.add_argument("--soldiers", type=int, default=80, help="men per Century (6 per side)")
     args = parser.parse_args()
 
-    if not args.no_model and not server_is_up(args.url):
-        sys.exit(
-            f"No officer model at {args.url}.\n"
-            "Start one with scripts/serve_officers.sh, or play with --no-model."
-        )
+    try:
+        backend = connect(args.provider, args.model, args.url)
+    except SetupError as problem:
+        sys.exit(str(problem))
     session = GameSession(
-        KeywordBackend() if args.no_model else ChatBackend(args.url),
+        backend,
         seed=args.seed if args.seed is not None else random.randrange(1_000_000),
         enemy_faction=args.enemy,
+        soldiers_per_century=args.soldiers,
         record_to=args.record,
     )
-    CommandViewer(session, speed=args.speed).run()
+    if args.view == "3d":
+        from openfield.rendering import live_server
+
+        try:
+            live_server.play(session, args.speed, args.quality)
+        except live_server.CannotShow3D as problem:
+            sys.exit(str(problem))
+    else:
+        from openfield.rendering.command_viewer import CommandViewer
+
+        CommandViewer(session, speed=args.speed).run()
     session.staff.finish()
     if session.result:
         print(session.result)

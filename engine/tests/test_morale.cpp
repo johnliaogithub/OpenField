@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "openfield/morale.hpp"
@@ -594,4 +598,92 @@ TEST_CASE(
   };
 
   CHECK(averageMorale(centuryS) > averageMorale(centuryW));
+}
+
+namespace {
+
+// One badly shaken Century in the middle of a ring of enemies, `gapDegrees`
+// of it left open toward -y. The ring is far enough out that nobody fights
+// yet: whether men run is purely about whether there's somewhere to go.
+struct Ring {
+  UnitId cohortInside;
+  UnitId cohortRing;
+  std::vector<SoldierId> inside;
+  std::vector<SoldierId> ring;
+};
+
+Ring buildRing(World& world, float gapDegrees) {
+  SoldierClass shaken;
+  shaken.hasMissile = false;
+  shaken.moraleFragility = 40.0f;  // the first shock breaks him
+  shaken.maxHp = 5000.0f;
+  SoldierClass steady;
+  steady.hasMissile = false;
+  steady.maxHp = 5000.0f;
+  steady.meleeRange = 2.0f;
+  const uint16_t shakenId = world.registerSoldierClass(shaken);
+  const uint16_t steadyId = world.registerSoldierClass(steady);
+
+  UnitId cohorts[2];
+  UnitId centuries[2];
+  for (int side = 0; side < 2; ++side) {
+    const FactionId faction = world.addFaction();
+    const UnitId legion = world.addUnit(faction, Echelon::Legion, kInvalidUnit);
+    cohorts[side] = world.addUnit(faction, Echelon::Cohort, legion);
+    centuries[side] = world.addUnit(faction, Echelon::Century, cohorts[side]);
+  }
+  Ring result{cohorts[0], cohorts[1], {}, {}};
+  for (int i = 0; i < 4; ++i) {
+    const float angle = kPi / 2.0f * static_cast<float>(i);
+    result.inside.push_back(world.addSoldier(centuries[0], Vec2{std::cos(angle), std::sin(angle)}, angle, shakenId));
+  }
+  for (int degrees = 0; degrees < 360; degrees += 10) {
+    const float fromGap = std::abs(std::remainder(static_cast<float>(degrees) - 270.0f, 360.0f));
+    if (fromGap < gapDegrees / 2.0f) continue;
+    const float angle = static_cast<float>(degrees) * kPi / 180.0f;
+    result.ring.push_back(
+        world.addSoldier(centuries[1], Vec2{2.6f * std::cos(angle), 2.6f * std::sin(angle)}, angle + kPi, steadyId));
+  }
+  world.setCommandedEchelons({Echelon::Legion, Echelon::Cohort});
+  return result;
+}
+
+int running(const World& world, const std::vector<SoldierId>& men) {
+  int count = 0;
+  for (SoldierId id : men) count += world.soldier(id).state == SoldierState::Routing;
+  return count;
+}
+
+}  // namespace
+
+TEST_CASE("surrounded men fight on instead of running into the enemy", "[world][morale][surrounded]") {
+  World world(/*seed=*/3);
+  const Ring ring = buildRing(world, /*gapDegrees=*/0.0f);
+
+  bool broken = false;
+  bool fought = false;
+  for (int i = 0; i < 100; ++i) {
+    engage(world, ring.cohortInside, ring.cohortRing);
+    REQUIRE(running(world, ring.inside) == 0);
+    for (SoldierId id : ring.inside) {
+      const bool spent = world.soldier(id).morale < kRoutMoraleThreshold;
+      broken = broken || spent;
+      fought = fought || (spent && world.soldier(id).state == SoldierState::Melee);
+    }
+  }
+  CHECK(broken);  // or this shows nothing
+  CHECK(fought);
+}
+
+TEST_CASE("men with one way out take it", "[world][morale][surrounded]") {
+  World world(/*seed=*/3);
+  const Ring ring = buildRing(world, /*gapDegrees=*/140.0f);
+
+  int fled = 0;
+  for (int i = 0; i < 100; ++i) {
+    engage(world, ring.cohortInside, ring.cohortRing);
+    fled = std::max(fled, running(world, ring.inside));
+  }
+  CHECK(fled == static_cast<int>(ring.inside.size()));
+  for (SoldierId id : ring.inside) CHECK(world.soldier(id).position.y < -3.0f);
 }

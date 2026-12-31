@@ -19,7 +19,10 @@ constexpr float kRearFlankBonus = 0.30f;
 constexpr float kTestudoMissileBlockMultiplier = 2.5f;
 constexpr float kLocalSupportPerSoldier = 0.02f;
 constexpr float kLocalSupportCap = 0.20f;
-constexpr float kMaxFatigueCombatPenalty = 0.25f;
+constexpr float kMaxFatigueCombatPenalty = 0.15f;
+// A man jammed against his own comrades can't swing or bring his shield round.
+constexpr float kCrushAttackPenalty = 0.20f;
+constexpr float kCrushDefensePenalty = 0.15f;
 
 float fatigueCombatPenalty(float fatigue) { return kMaxFatigueCombatPenalty * std::clamp(fatigue, 0.0f, 1.0f); }
 
@@ -59,7 +62,8 @@ float localSupportBonus(int localAttackerAllies, int localDefenderAllies) {
 
 AttackOutcome resolveAttack(const Soldier& attacker, const SoldierClass& attackerClass, const Soldier& defender,
                              const SoldierClass& defenderClass, FormationType defenderFormationType, bool isMissile,
-                             int localAttackerAllies, int localDefenderAllies, RNG& rng) {
+                             int localAttackerAllies, int localDefenderAllies, RNG& rng, float attackerCrush,
+                             float defenderCrush) {
   bool isFrontal = true;
   const float flank = flankBonus(attacker, defender, &isFrontal);
   const float shieldBlock = shieldBlockModifier(defenderClass, defenderFormationType, isMissile, isFrontal);
@@ -67,7 +71,8 @@ AttackOutcome resolveAttack(const Soldier& attacker, const SoldierClass& attacke
 
   const float hitChance = std::clamp(
       kBaseHitChance + attackerClass.skill - shieldBlock - defenderClass.armorReduction * 0.5f + flank -
-          fatigueCombatPenalty(defender.fatigue) + fatigueCombatPenalty(attacker.fatigue) +
+          fatigueCombatPenalty(attacker.fatigue) + fatigueCombatPenalty(defender.fatigue) -
+          kCrushAttackPenalty * attackerCrush + kCrushDefensePenalty * defenderCrush +
           localSupportBonus(localAttackerAllies, localDefenderAllies) - waveringPenalty,
       kMinHitChance, kMaxHitChance);
 

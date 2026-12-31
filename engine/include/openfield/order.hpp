@@ -30,7 +30,7 @@ struct UnitOrder {
   float targetFacing = 0.0f;
   FormationType formationType = FormationType::Line;
   UnitId engageTarget = kInvalidUnit;
-  float aggression = 0.5f;
+  float aggression = 0.5f;  // how readily men leave their place to reach an enemy; 0 = never
 };
 
 }  // namespace openfield

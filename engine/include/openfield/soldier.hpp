@@ -61,6 +61,10 @@ struct Soldier {
   SoldierState state = SoldierState::Forming;
 
   bool pilumThrown = false;
+
+  // Waiting his turn behind a comrade who is fighting (or himself waiting),
+  // instead of pressing into his back. Set each tick by World::stepMovement.
+  bool held = false;
   SoldierId targetId = kInvalidSoldier;
   float attackCooldown = 0.0f;
 
@@ -82,6 +86,10 @@ struct Soldier {
   // re-deriving a direction from a moving reference every tick produced a
   // real zigzag as that reference wobbled, not a deliberate escape route.
   Vec2 fleeFromPosition{};
+
+  // Seconds left of fighting on because there was no way out, however low his
+  // morale. See World::findWayOut.
+  float corneredTime = 0.0f;
 };
 
 }  // namespace openfield

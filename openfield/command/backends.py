@@ -1,87 +1,201 @@
 """Where officers' answers come from. A backend takes a DecisionRequest and
-returns a Future of raw JSON text; it never touches the simulation."""
+returns a Future of an Answer holding raw JSON text; it never touches the simulation."""
 
 from __future__ import annotations
 
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Protocol
+from typing import Any, NamedTuple, Protocol
 
-from openfield.command.officer import HERE, WINGS, DecisionRequest, Trigger
+from openfield.command.officer import ARRIVED, BESIDE, HERE, WINGS, DecisionRequest, Trigger
+
+
+class Answer(NamedTuple):
+    text: str
+    model: str  # what actually answered; training data has to be labelled with this
 
 
 class Backend(Protocol):
-    def submit(self, request: DecisionRequest) -> Future[str]: ...
+    model: str  # what answers when an officer has no model of his own
+
+    def submit(self, request: DecisionRequest) -> Future[Answer]: ...
+
+
+class ModelUnavailable(OSError):
+    """The server refused or couldn't be reached. The message is written for
+    the player, who sees it in the battle log."""
 
 
 class ChatBackend:
     """Any OpenAI-compatible chat server: llama.cpp's llama-server on a
-    laptop, vLLM on a training GPU. Requests are sent concurrently and left
-    to the server to batch, which is what those servers are good at."""
+    laptop, vLLM on a training GPU, or a hosted service (see providers.py).
+    Requests are sent concurrently and left to the server to batch."""
 
     def __init__(
         self,
         url: str = "http://127.0.0.1:8080/v1",
+        model: str = "default",
+        api_key: str = "",
+        extra: dict[str, Any] | None = None,
+        fallbacks: tuple[tuple[str, dict[str, Any]], ...] = (),
+        max_tokens: int = 200,
+        limit_text_length: bool = True,
+        patience_s: float = 10.0,
         max_concurrent: int = 3,
         timeout_s: float = 60.0,
         temperature: float = 0.3,
     ) -> None:
+        """`extra` is merged into each request body, for settings that differ
+        between services. `fallbacks` are (model, extra) pairs to use, in order,
+        while earlier models are over their limit. `limit_text_length` keeps `maxLength` in the
+        schema, which not every service accepts. `patience_s` is the longest
+        rate-limit pause worth sitting out; beyond it the request fails."""
         self.url = url.rstrip("/")
+        self.model = model
+        self.extra = extra or {}
+        self.fallbacks = fallbacks
+        self._resting_until: dict[str, float] = {}
+        self.max_tokens = max_tokens
+        self.limit_text_length = limit_text_length
+        self.patience_s = patience_s
         self.timeout_s = timeout_s
         self.temperature = temperature
+        self.answer_seconds: list[float] = []  # server time only, no queueing or pauses
+        self._headers = {
+            "Content-Type": "application/json",
+            # Python's default is blocked by some hosts' bot protection.
+            "User-Agent": "python-client/1.0",
+        }
+        if api_key:
+            self._headers["Authorization"] = f"Bearer {api_key}"
         self._pool = ThreadPoolExecutor(max_concurrent, thread_name_prefix="officer")
 
-    def submit(self, request: DecisionRequest) -> Future[str]:
+    def submit(self, request: DecisionRequest) -> Future[Answer]:
         return self._pool.submit(self._ask, request)
 
-    def _ask(self, request: DecisionRequest) -> str:
+    def _ask(self, request: DecisionRequest) -> Answer:
+        schema = request.schema
+        if not self.limit_text_length:
+            free_text = {name: {"type": "string"} for name in ("report", "memory")}
+            properties = schema["properties"] | free_text
+            schema = schema | {"properties": properties}
         body = {
-            "model": request.officer.model or "default",
             "messages": list(request.messages),
             "temperature": self.temperature,
-            "max_tokens": 120,
+            "max_tokens": self.max_tokens,
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "decision", "strict": True, "schema": request.schema},
+                "json_schema": {"name": "decision", "strict": True, "schema": schema},
             },
-            # Answer directly: a "thinking" preamble costs many seconds on a CPU.
-            "chat_template_kwargs": {"enable_thinking": False},
         }
-        http_request = urllib.request.Request(
+        # An officer's own model (a trained adapter) has no substitute.
+        own = request.officer.model
+        choices = ((own, self.extra),) if own else ((self.model, self.extra), *self.fallbacks)
+        reply, model = self._first_available(body, choices)
+        content = reply["choices"][0]["message"].get("content")
+        if not content:  # a reasoning model can spend its whole allowance thinking
+            raise ValueError("the model returned an empty answer")
+        return Answer(content, model)
+
+    def _first_available(
+        self, body: dict[str, Any], choices: tuple[tuple[str, dict[str, Any]], ...]
+    ) -> tuple[dict[str, Any], str]:
+        """Tries each model that isn't resting from a rate limit. If all of
+        them are, waits for the first one back, within patience_s. One 400 is
+        forgiven: it's also what a service says when its model garbled the
+        answer format, and asking again usually works."""
+        deadline = time.monotonic() + self.patience_s
+        garbled = False
+        while True:
+            for model, extra in choices:
+                if self._resting_until.get(model, 0.0) > time.monotonic():
+                    continue
+                try:
+                    return self._post(body | {"model": model} | extra), model
+                except urllib.error.HTTPError as error:
+                    if error.code == 400 and not garbled:
+                        garbled = True
+                        continue
+                    if error.code != 429:
+                        raise ModelUnavailable(_explain(error)) from None
+                    self._resting_until[model] = time.monotonic() + _retry_after(error)
+            back = min(self._resting_until.get(model, 0.0) for model, _extra in choices)
+            if back > deadline:
+                wait = max(1, round(back - time.monotonic()))
+                raise ModelUnavailable(f"rate limit reached; try again in {wait}s")
+            time.sleep(max(0.0, back - time.monotonic()))
+
+    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        request = urllib.request.Request(
             f"{self.url}/chat/completions",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers,
         )
-        with urllib.request.urlopen(http_request, timeout=self.timeout_s) as response:
-            return json.load(response)["choices"][0]["message"]["content"]
+        started = time.perf_counter()
+        with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+            reply = json.load(response)
+        self.answer_seconds.append(time.perf_counter() - started)
+        return reply
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _retry_after(error: urllib.error.HTTPError) -> float:
+    try:
+        return max(0.05, float(error.headers.get("Retry-After", "")))
+    except ValueError:
+        return 10.0
+
+
+def _explain(error: urllib.error.HTTPError) -> str:
+    if error.code in (401, 403):
+        return f"the API key was refused ({error.code})"
+    if error.code == 402:
+        return "out of credit (402)"
+    detail = error.read(300).decode(errors="replace").strip()
+    return f"server error {error.code}: {detail}"
 
 
 class KeywordBackend:
     """No model: matches words. Instant and deterministic, for tests and for
     playing without a server. It is also the baseline a model has to beat."""
 
-    def submit(self, request: DecisionRequest) -> Future[str]:
-        future: Future[str] = Future()
-        future.set_result(json.dumps(self._answer(request)))
+    model = "keyword"
+
+    def submit(self, request: DecisionRequest) -> Future[Answer]:
+        future: Future[Answer] = Future()
+        future.set_result(Answer(json.dumps(self._answer(request)), self.model))
         return future
 
     def _answer(self, request: DecisionRequest) -> dict[str, str]:
         wing = request.officer.wing
         if request.trigger is Trigger.LOSSES:
             return {"action": "hold", "place": HERE, "report": "Heavy losses here, General."}
+        if request.trigger is Trigger.AWAITED and request.current.place.startswith(BESIDE):
+            enemy = "enemy_" + request.current.place.rsplit("_", 1)[1]
+            return {"action": "attack", "place": enemy, "report": "Into their side!"}
+        if request.trigger in (Trigger.AWAITED, Trigger.TARGET_GONE):
+            return {"action": "hold", "place": HERE, "report": "Holding here."}
         if request.trigger is Trigger.CONTACT:
+            if request.current.place.startswith(BESIDE):  # on his way round: carry on
+                return {
+                    "action": "move",
+                    "place": request.current.place,
+                    "wake": ARRIVED,
+                    "report": "Going round them.",
+                }
             nearest = min(
                 (e for e in request.situation.enemies if e.men > 0),
                 key=lambda e: (
                     abs(e.x - request.situation.own.x) + abs(e.y - request.situation.own.y)
                 ),
             )
-            return {"action": "attack", "place": nearest.label, "report": "Engaging the enemy."}
+            return _attack(request, nearest.label, "Engaging the enemy.")
 
         text = _part_for(wing, request.officer.name, request.order_text.lower())
         places = request.schema["properties"]["place"]["enum"]
@@ -90,11 +204,26 @@ class KeywordBackend:
             return {"action": "retreat", "place": place or "camp", "report": "Falling back."}
         if re.search(r"\b(attack|charge|engage)\b", text):
             target = f"enemy_{wing}" if f"enemy_{wing}" in places else HERE
-            action = "attack" if target != HERE else "hold"
-            return {"action": action, "place": target, "report": "Attacking."}
+            if target == HERE:
+                return {"action": "hold", "place": HERE, "report": "Nobody to attack."}
+            flank = re.search(r"\b(left|right) side\b", text)
+            return _attack(request, target, "Attacking.", f"{flank[1]}_of_" if flank else "")
         if place:
             return {"action": "move", "place": place, "report": f"Marching to the {place}."}
         return {"action": "hold", "place": HERE, "report": "Holding here."}
+
+
+def _attack(request: DecisionRequest, target: str, report: str, beside: str = "") -> dict[str, str]:
+    """Straight in, or round to a side first if asked to or a friend has the front."""
+    if not beside and f"attack {target}" in {
+        f.doing for f in request.situation.friends if f.men > 0
+    }:
+        enemy = next(e for e in request.situation.enemies if e.label == target)
+        beside = BESIDE[0] if request.situation.own.y > enemy.y else BESIDE[1]
+    if beside:
+        place, wake = f"{beside}{target}", ARRIVED
+        return {"action": "move", "place": place, "wake": wake, "report": "Going round them."}
+    return {"action": "attack", "place": target, "report": report}
 
 
 def _part_for(wing: str, name: str, text: str) -> str:

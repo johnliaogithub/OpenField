@@ -154,7 +154,7 @@ TEST_CASE(
     "[world][combat]") {
   // Instigators grind a lone Victim's morale down until it routs (same
   // pattern as test_morale.cpp's buildLopsided). Victim, once routing,
-  // flees away from the instigators -- straight toward a stationary
+  // flees away from the instigators -- right past a stationary
   // Observer (same faction as the instigators, so Victim reads as a valid
   // enemy to it) that Observer was never fighting. Before the fix, Victim
   // wandering within Observer's melee range was enough to lock Observer
@@ -194,21 +194,22 @@ TEST_CASE(
   const UnitId centuryO = world.addUnit(factionOthers, Echelon::Century, cohortO);
 
   // Victim at x=0 facing instigators at x=1 -- once routing, it flees toward
-  // -x (see fleeFromPosition, world.cpp). Observer sits further along that
-  // same line so Victim's flight path runs straight through its melee range.
+  // -x (see fleeFromPosition, world.cpp). Observer stands just beside that
+  // line: Victim passes within its melee range, but isn't running at it, which
+  // would make him turn aside (see World::findWayOut).
   const SoldierId victimId = world.addSoldier(centuryV, Vec2{0.0f, 0.0f}, 0.0f, victimClassId);
   for (int i = 0; i < 6; ++i) {
     const float y = -2.0f + static_cast<float>(i) * 0.8f;
     world.addSoldier(centuryI, Vec2{1.0f, y}, kPi, instigatorClassId);
   }
-  const SoldierId observerId = world.addSoldier(centuryO, Vec2{-3.0f, 0.0f}, 0.0f, observerClassId);
+  const SoldierId observerId = world.addSoldier(centuryO, Vec2{-1.8f, 1.3f}, 0.0f, observerClassId);
 
   world.setFormation(centuryV, FormationType::Line, 1, 1, 1.2f, 2.0f, Vec2{0.0f, 0.0f}, 0.0f);
   world.setFormation(centuryI, FormationType::Line, 1, 6, 1.2f, 0.5f, Vec2{1.0f, 0.0f}, kPi);
-  world.setFormation(centuryO, FormationType::Line, 1, 1, 1.2f, 2.0f, Vec2{-3.0f, 0.0f}, 0.0f);
+  world.setFormation(centuryO, FormationType::Line, 1, 1, 1.2f, 2.0f, Vec2{-1.8f, 1.3f}, 0.0f);
   world.setFormation(cohortV, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{0.0f, 0.0f}, 0.0f);
   world.setFormation(cohortI, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{1.0f, 0.0f}, kPi);
-  world.setFormation(cohortO, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{-3.0f, 0.0f}, 0.0f);
+  world.setFormation(cohortO, FormationType::Line, 1, 1, 20.0f, 15.0f, Vec2{-1.8f, 1.3f}, 0.0f);
   world.setCommandedEchelons({Echelon::Legion, Echelon::Cohort});
 
   auto tick = [&]() {
@@ -221,9 +222,9 @@ TEST_CASE(
     orderI.targetPosition = Vec2{0.0f, 0.0f};
     orderI.targetFacing = kPi;
 
-    UnitOrder orderO;  // Observer holds its own position -- nothing to chase.
-    orderO.type = OrderType::Engage;
-    orderO.targetPosition = Vec2{-3.0f, 0.0f};
+    UnitOrder orderO;  // Observer holds his post: under Engage he'd step up and join the fight.
+    orderO.type = OrderType::MoveTo;
+    orderO.targetPosition = Vec2{-1.8f, 1.3f};
 
     UnitStepInput inputV;
     inputV.unit = cohortV;

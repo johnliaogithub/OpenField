@@ -197,13 +197,13 @@ PYBIND11_MODULE(_openfield_core, m) {
       .def("units", &World::units)
       .def("soldiers", &World::soldiers)
       // Every soldier as one float32 row [x, y, state, morale, fatigue,
-      // parent_unit], indexed by soldier id. One bulk copy instead of a
+      // parent_unit, facing], indexed by soldier id. One bulk copy instead of a
       // pybind11 call per soldier per field, which is what dominated both
       // observation building and drawing.
       .def("soldier_table",
            [](const World& world) {
              const auto& soldiers = world.soldiers();
-             py::array_t<float> table({static_cast<py::ssize_t>(soldiers.size()), static_cast<py::ssize_t>(6)});
+             py::array_t<float> table({static_cast<py::ssize_t>(soldiers.size()), static_cast<py::ssize_t>(7)});
              auto rows = table.mutable_unchecked<2>();
              for (py::ssize_t i = 0; i < rows.shape(0); ++i) {
                const Soldier& soldier = soldiers[static_cast<size_t>(i)];
@@ -213,6 +213,7 @@ PYBIND11_MODULE(_openfield_core, m) {
                rows(i, 3) = soldier.morale;
                rows(i, 4) = soldier.fatigue;
                rows(i, 5) = static_cast<float>(soldier.parentUnit);
+               rows(i, 6) = soldier.facing;
              }
              return table;
            })

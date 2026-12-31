@@ -19,6 +19,7 @@ struct AttackOutcome {
 // docs/combat_formulas.md for the formula and the reasoning behind each term.
 AttackOutcome resolveAttack(const Soldier& attacker, const SoldierClass& attackerClass, const Soldier& defender,
                              const SoldierClass& defenderClass, FormationType defenderFormationType, bool isMissile,
-                             int localAttackerAllies, int localDefenderAllies, RNG& rng);
+                             int localAttackerAllies, int localDefenderAllies, RNG& rng, float attackerCrush = 0.0f,
+                             float defenderCrush = 0.0f);
 
 }  // namespace openfield

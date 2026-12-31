@@ -11,3 +11,9 @@ __pycache__/
 compile_commands.json
 .venv/
 docs/demo_output/
+
+# Godot
+game/.godot/
+
+# API keys
+.env.local

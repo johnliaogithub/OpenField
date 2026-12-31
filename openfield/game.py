@@ -11,8 +11,8 @@ from openfield import _openfield_core as core
 from openfield.agents import make_agent_id
 from openfield.command.backends import Backend
 from openfield.command.battlefield import RIVER_FIELD, Battlefield, distance
-from openfield.command.officer import ROSTER, WINGS, Officer
-from openfield.command.staff import CommandStaff, cohort_action, wing_units
+from openfield.command.officer import BESIDE, ROSTER, WINGS, Officer
+from openfield.command.staff import AT_ENEMY_M, CommandStaff, beside, cohort_action, wing_units
 from openfield.env import OpenFieldParallelEnv
 from openfield.policies.heuristic.line_centurion import LineCenturionPolicy
 from openfield.scenario import ScenarioSpec
@@ -24,7 +24,8 @@ PLAYER, ENEMY = 0, 1
 
 class ScriptedEnemy:
     """Waits, then attacks: two wings gang up on one of the player's, chosen
-    at random, and the third goes for whoever is opposite. No model."""
+    at random -- one from the front, one round the side -- and the third goes for
+    whoever is opposite. No model."""
 
     def __init__(self, env: OpenFieldParallelEnv, seed: int) -> None:
         rng = random.Random(seed)
@@ -35,6 +36,10 @@ class ScriptedEnemy:
         victim = rng.choice(WINGS)
         helper = rng.choice([w for w in WINGS if w != victim])
         self._plan = {w: victim if w == helper else w for w in WINGS}
+        self._helper = helper
+        # Left and right as the player sees them, so the shorter way round.
+        self._helper_side = BESIDE[0] if WINGS.index(helper) < WINGS.index(victim) else BESIDE[1]
+        self._charging = False
 
     def _fighting(self, unit_id: int) -> int:
         stats = self._env.unit_stats(unit_id)
@@ -56,8 +61,14 @@ class ScriptedEnemy:
                 target_id = min(living, key=lambda t: distance(me, env.fighting_position(t)))
             target = env.fighting_position(target_id)
             facing = math.atan2(target[1] - me[1], target[0] - me[0])
+            order = core.OrderType.Engage
+            if wing == self._helper and not self._charging:
+                start = beside(target, 0.0, self._helper_side)
+                self._charging = distance(me, start) < AT_ENEMY_M or self._fighting(target_id) == 0
+                if not self._charging:
+                    order, target = core.OrderType.MoveTo, start
             agent = make_agent_id(core.Echelon.Cohort, ENEMY, ids.index(unit_id))
-            actions[agent] = cohort_action(core.OrderType.Engage, target, facing)
+            actions[agent] = cohort_action(order, target, facing)
         return actions
 
 

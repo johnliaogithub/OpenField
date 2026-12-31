@@ -15,7 +15,8 @@ All defined in `engine/src/world.cpp` unless noted.
 | `formationSpeedMultiplier(Column)` | 1.15 | Marching order is faster than a fighting line. |
 | `formationSpeedMultiplier(Testudo)` | 0.45 | Locked shields, slow and tight. |
 | `fatiguePenalty(fatigue)` | `1 - 0.5*fatigue` | Up to 50% slower at full fatigue. |
-| `kFatigueGainPerSecond` | 0.02 /s | Fatigue rises while `Advancing`/`Melee`/`Throwing`/`Routing` (actively exerting). ~50s of continuous exertion reaches full fatigue. |
+| `kFatigueGainPerSecond` | 0.02 /s | Fatigue rises while `Melee`/`Throwing`/`Routing`. ~50s of fighting reaches full fatigue. |
+| `kFatigueGainMarchingPerSecond` | 0.001 /s | Fatigue rises while `Advancing`; not at all while waiting behind a fighting comrade. |
 | `kFatigueRecoveryPerSecond` | 0.01 /s | Fatigue falls while `Forming` (resting in formation) -- deliberately half the gain rate; tiring out is faster than catching your breath. |
 | `SoldierClass.baseSpeed` | 1.4 m/s (default) | Roughly a marching pace; per-soldier-class, not global. Roman Legion 1.4 m/s, Tribal Warband 1.6 m/s (`config/factions/*.yaml`). |
 | Internal tick | 0.2 s (5 Hz) | See `docs/architecture.md`. RL `step()` is a configurable multiple of this, decoupling agent decision frequency from movement/combat resolution frequency. |
@@ -44,6 +45,17 @@ with zero separation. Two soldiers found exactly coincident (e.g. spawned on
 top of each other) get pushed apart along a direction deterministically
 derived from their id pair, so the outcome doesn't depend on tick-processing
 order.
+
+Comrades also drift apart, gently (`kElbowRoomStrength` 0.15), when closer than
+`kElbowRoom` (1.0 m).
+
+**Waiting.** An `Advancing` soldier with a fighting (or waiting) comrade of his
+own Century just ahead (`kHoldDistance` 1.15 m) stops: `Soldier::held`. Without
+this, rear ranks kept walking to their slots and crushed their own front rank.
+
+**Detours.** An `Advancing` soldier who finds another friendly Century ahead
+(`kDetourRadius` 2.2 m) turns aside. The whole Century passes on the side it is
+already on, so two blocks sent to one spot end up beside each other.
 
 **Crowd drag** (`World::crowdDragMultiplier`) scales a moving soldier's speed
 down by how many living bodies (any faction) sit in a forward cone ahead of
@@ -90,8 +102,9 @@ P(hit) = clamp( 0.5                                   # kBaseHitChance
    - shield_block(defender, isMissile, isFrontal)      # 0 unless attacked frontally
    - defender.armor_reduction * 0.5                    # armor also softens being hit, not just damage
    + flank_bonus                                       # 0 front / 0.15 side / 0.30 rear
-   - fatigue_penalty(defender.fatigue) + fatigue_penalty(attacker.fatigue)   # up to +-0.25
-   + local_support_bonus                                # +-0.02 per net local ally, capped +-0.20
+   - fatigue_penalty(attacker.fatigue) + fatigue_penalty(defender.fatigue)   # up to +-0.15
+   - 0.20 * crush(attacker) + 0.15 * crush(defender)    # 0 = room to fight, 1 = jammed
+   + local_support_bonus                                # +-0.02 per net man, capped +-0.20
    , 0.05, 0.95)
 
 damage = base_weapon_damage * uniform(0.7, 1.3) * (1 - defender.armor_reduction)
@@ -100,10 +113,25 @@ damage = base_weapon_damage * uniform(0.7, 1.3) * (1 - defender.armor_reduction)
 - **Frontal/side/rear** is the angle between the defender's facing and the
   direction the attack comes from: <=45 deg frontal, <=135 deg side, else rear.
   Shields (`shield_block`) only reduce hit chance against frontal attacks.
+  Men turn at 4 rad/s: towards their opponent in a fight, towards where they're
+  going on the march, and not at all when shuffling within 2 m of their place.
+- **Leaving the ranks.** Under an Engage order a man steps out of his place to
+  an enemy within `5 m x aggression` (3 m at the usual 0.6) if his nerve holds,
+  no comrade is in between, and nobody stands within 0.9 m of the spot he'd
+  fight from. At aggression 0 he never does: that's how a unit holds its ground.
+- **Waiting ranks** stop at 1.05x their rank spacing behind the men ahead. When
+  they bunched closer, attackers got more local support than a standing line and
+  landed twice the hits.
 - **Testudo** multiplies `shield_block` by 2.5x against missiles only (frontal
   arc), modeling locked overhead/forward shields against thrown weapons --
   it does nothing extra against melee.
-- **Local support** is counted once per attack from a single spatial-grid
+- **Crush** counts comrades of any unit within `kCrushRadius` (0.8 m): one is
+  free, four or more is a full crush. Formation spacing is wider than that, so
+  a tidy block, and the front rank of an ordinary fight, score 0.
+- **Fatigue** had its signs swapped until 2026-12-30: tired men hit more often
+  and were harder to hit.
+- **Local support** counts only the attacker's own Century and the defender's own
+  Century, so merging blocks gains nothing. It is counted once per attack from a single spatial-grid
   neighbor scan around the defender (living soldiers within 5 m,
   `kLocalSupportRadius`), classified ally-of-attacker vs ally-of-defender --
   not a separate O(n) pass.
@@ -131,7 +159,7 @@ fatigue), not a value any commander sets -- see `docs/architecture.md`.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `kMoraleRegenPerSecond` | 0.02 | Passive recovery while alive, always applied before shocks. |
+| `kMoraleRegenPerSecond` | 0.02 | Passive recovery while alive and out of the fight. Fighting men, and those waiting right behind them, don't recover, or an even fight runs to the last man. |
 | `kMoraleShockHitTaken` | 0.08 | Morale lost by the soldier who was just hit. |
 | `kMoraleShockAllyDeath` | 0.05 | Morale lost by living allies within `kMoraleShockRadius` (6 m) of a fresh kill. |
 | `kMoraleShockAllyRouting` | 0.03 | Morale lost by living, non-routing allies within range of a soldier who was *already* Routing at the start of the tick. |
@@ -212,6 +240,14 @@ Notes on the mechanism, not just the numbers:
 above (not regen) for that soldier. This is the mechanism M6's per-faction
 configs use to make e.g. a Warband break faster than a Roman legionary under
 identical punishment -- a data difference, not a branch in the engine.
+
+**Surrounded men don't run.** A man about to flee looks for a gap: a direction
+with no fighting enemy within `kWayOutRadius` (15 m) and 30&deg; either side. He
+takes the one nearest to straight away from the threat, and men already running
+steer the same way. With no gap he stays and fights, whatever his morale, for at
+least `kCorneredSeconds` (3 s) before looking again (`World::findWayOut`). So
+closing a ring makes the enemy fight to the end, and leaving a gap lets them run.
+In 8 sample battles, 0.2% of the time men spent running was with enemies all round.
 
 **Escape-blocked routing.** A soldier packed in by its own living allies in
 roughly the direction it would flee needs *more* than the ordinary morale
