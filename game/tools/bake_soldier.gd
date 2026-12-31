@@ -1,4 +1,4 @@
-extends SceneTree
+extends "res://tools/baker.gd"
 ## Builds art/soldiers/legionary.res. Only needed again if this file changes:
 ##   godot --headless --path game --script res://tools/bake_soldier.gd -- <art folder>
 ##
@@ -12,11 +12,10 @@ const LIBRARIES := [
 	"quaternius/one/Animation Library[Standard]/Godot/AnimationLibrary_Godot_Standard.glb",
 	"quaternius/two/Universal Animation Library 2 [Standard]/Unreal-Godot/UAL2_Standard.glb",
 ]
-const FPS := 30.0
 const DETAIL := [6000, 1800]  # triangles; the far one is built from blocks
 ## The far soldier: each of these becomes one tapered block. Bone -> materials.
 const BLOCKS := {
-	"Hips": ["Cloth_Crimson", "Plate"], "Spine": ["Plate"], "Chest": ["Plate"], "Head": ["Plate", "Face_A"],
+	"Hips": ["Cloth_Crimson", "Plate"], "Spine": ["Plate"], "Chest": ["Plate"], "Head": ["Plate", "Face_A", "Hair_Dark_Brown"],
 	"UpperArm_L": ["Plate", "Cloth_Crimson", "Skin_2"], "LowerArm_L": ["Skin_2"], "Hand_L": ["Skin_2"],
 	"UpperArm_R": ["Plate", "Cloth_Crimson", "Skin_2"], "LowerArm_R": ["Skin_2"], "Hand_R": ["Skin_2"],
 	"UpperLeg_L": ["Skin_2"], "LowerLeg_L": ["Skin_2"], "Foot_L": ["Leather_Brown"],
@@ -49,7 +48,20 @@ const LIMBS := {
 	"UpperArm_L": "LowerArm_L", "LowerArm_L": "Hand_L", "Hand_L": "",
 	"UpperArm_R": "LowerArm_R", "LowerArm_R": "Hand_R", "Hand_R": "",
 }
-const LEFT_ARM := ["UpperArm_L", "LowerArm_L", "Hand_L"]
+const OWN := ["own", "march", "riding", "winded"]  # the body's moves, not the libraries'
+const GUARDED := ["guard", "shield", "march", "stab"]  # the shield is held up in front
+## Where his left fist holds it, from the middle of his chest.
+const GRIP := Vector3(0.15, -0.16, 0.36)
+const SHAFT := Vector3(0.594, 0.801, 0.069)  # which way the javelin points at rest
+const KNUCKLES := 0.115  # metres from his wrist to the back of the board
+const SMOOTH := 4  # frames each way
+## The libraries' men run faster than ours: how much of each stride to keep. The
+## speeds they then suit are in army.gd (PACES).
+const STRIDES := {
+	"run": 0.7, "charge": 0.7, "jog": 0.45, "jog_sword": 0.45, "jog_bare": 0.45,
+	"flee": 0.5, "flee_sword": 0.5, "flee_bare": 0.5,
+}
+const BREATHS := 3  # in the four seconds a winded man is shown for
 ## Extra "bones" after the real ones, for what he carries.
 enum { PILUM = 17, SWORD, SHEATHED, SHIELD, COLUMNS }
 
@@ -59,67 +71,111 @@ const CLIPS := {
 	"idle": ["own", ["Idle"], "pilum"],
 	"walk": ["own", ["Walk"], "pilum"],
 	"run": ["own", ["Run"], "pilum"],
-	"ready": ["guard", ["Idle_Shield_Loop"], "sword"],
-	"advance": ["own", ["Walk"], "sword"],
-	"charge": ["own", ["Run"], "sword"],
+	"ready": ["stab", ["Idle_Shield_Loop"], "sword"],
+	"advance": ["march", ["Walk"], "sword"],
+	"charge": ["march", ["Run"], "sword"],
+	"rest": ["own", ["Idle"], ""],
+	"stroll": ["own", ["Walk"], ""],
+	"jog": ["laden", ["Jog_Fwd_Loop"], "pilum"],
+	"jog_sword": ["laden", ["Jog_Fwd_Loop"], "sword"],
+	"jog_bare": ["laden", ["Jog_Fwd_Loop"], ""],
 	"throw": ["guard", ["OverhandThrow"], "thrown"],
-	"slash": ["guard", ["Sword_Regular_A", "Sword_Regular_A_Rec"], "sword"],
-	"backhand": ["guard", ["Sword_Regular_B", "Sword_Regular_B_Rec"], "sword"],
-	"hack": ["guard", ["Sword_Attack"], "sword"],
+	"thrust": ["stab", ["Idle_Shield_Loop"], "sword"],
+	"plunge": ["stab", ["Idle_Shield_Loop"], "sword"],
+	"jab": ["stab", ["Idle_Shield_Loop"], "sword"],
 	"bash": ["shield", ["Shield_OneShot"], "sword"],
-	"stagger": ["guard", ["Hit_Knockback"], "sword"],
-	"flee": ["bare", ["Sprint_Loop"], ""],
+	"stagger": ["guard", ["Hit_Chest"], "sword"],
+	"flee": ["laden", ["Sprint_Loop"], "pilum"],
+	"flee_sword": ["laden", ["Sprint_Loop"], "sword"],
+	"flee_bare": ["laden", ["Sprint_Loop"], ""],
+	"winded": ["winded", ["Idle"], "pilum"],
+	"winded_sword": ["winded", ["Idle"], "sword"],
+	"winded_bare": ["winded", ["Idle"], ""],
 	"fall": ["dying", ["Death01"], ""],
+	"ride": ["riding", ["Idle"], ""],
 	"cheer": ["guard", ["Idle_Shield_Loop"], "raised"],
 }
 
-var _body: Skeleton3D
-var _body_player: AnimationPlayer
-var _rest: Array[Vector3] = []
+## The blows are our own: he stands upright behind his shield and stabs over its
+## rim. Each moment: seconds, his right wrist, which way the blade points, how far
+## the shoulders turn (more brings the right one forward), lean, weight forward.
+const OVER_RIM := [Vector3(-0.35, 1.58, 0.05), Vector3(0.14, 0.03, 1.0), -0.15, 0.0, 0.0]
+const STABS := {
+	"ready": [[0.0] + OVER_RIM, [2.4] + OVER_RIM],
+	"thrust": [  # at the face
+		[0.0] + OVER_RIM,
+		[0.24, Vector3(-0.37, 1.64, -0.12), Vector3(0.12, -0.04, 1.0), -0.42, -0.05, -0.04],
+		[0.36, Vector3(-0.10, 1.64, 0.45), Vector3(0.06, -0.06, 1.0), 0.45, 0.12, 0.14],
+		[0.45, Vector3(-0.10, 1.63, 0.45), Vector3(0.06, -0.08, 1.0), 0.45, 0.12, 0.14],
+		[1.0] + OVER_RIM,
+	],
+	"plunge": [  # down behind the other man's shield
+		[0.0] + OVER_RIM,
+		[0.30, Vector3(-0.30, 1.84, -0.04), Vector3(0.10, -0.30, 1.0), -0.35, -0.08, -0.03],
+		[0.43, Vector3(-0.07, 1.74, 0.42), Vector3(0.04, -0.62, 1.0), 0.42, 0.17, 0.15],
+		[0.55, Vector3(-0.07, 1.72, 0.42), Vector3(0.04, -0.66, 1.0), 0.42, 0.17, 0.15],
+		[1.2] + OVER_RIM,
+	],
+	"jab": [  # short and quick
+		[0.0] + OVER_RIM,
+		[0.13, Vector3(-0.36, 1.61, -0.05), Vector3(0.12, 0.0, 1.0), -0.25, 0.0, -0.02],
+		[0.23, Vector3(-0.13, 1.67, 0.37), Vector3(0.09, -0.06, 1.0), 0.28, 0.06, 0.07],
+		[0.30, Vector3(-0.13, 1.67, 0.37), Vector3(0.09, -0.06, 1.0), 0.28, 0.06, 0.07],
+		[0.75] + OVER_RIM,
+	],
+}
+
+var _blades: Array[Vector3] = []  # which way the sword points, per frame of a stab
 var _libraries := []  # [skeleton, player]
+var _guards: Array[Transform3D] = []  # where the shield is, per frame of this clip
 var _shield_home: Transform3D  # how he carries it standing still
-var _hand_home: Vector3
+var _hands_home := {}  # side -> where that wrist is then, from the middle of his chest
+var _board_home: Vector3  # the middle of its back, once turned that way
 
 
 func _initialize() -> void:
 	await process_frame  # animations only play once the tree is running
-	var art: String = OS.get_cmdline_user_args()[0]
-	var body := _open(art.path_join(BODY))
-	_body = body.find_children("*", "Skeleton3D", true, false)[0]
-	_body_player = body.find_children("*", "AnimationPlayer", true, false)[0]
-	for i in _body.get_bone_count():
-		_rest.append(_body.get_bone_global_rest(i).origin)
+	var body := _open_body(BODY)
 	for path: String in LIBRARIES:
-		var library := _open(art.path_join(path))
+		var library := _open(_art().path_join(path))
 		_libraries.append([
 			library.find_children("*", "Skeleton3D", true, false)[0],
 			library.find_children("*", "AnimationPlayer", true, false)[0],
 		])
 	var model := SoldierModel.new()
+	var part: MeshInstance3D = body.find_children("*", "MeshInstance3D", true, false)[0]
+	_find_shield(part)
 	_bake_poses(model)
-	_bake_mesh(model, body.find_children("*", "MeshInstance3D", true, false)[0])
-	print("Saved: ", error_string(ResourceSaver.save(model, OUT, ResourceSaver.FLAG_COMPRESS)))
+	_bake_mesh(model, part)
+	_save(model, OUT)
 	quit()
-
-
-func _open(path: String) -> Node:
-	var file := GLTFDocument.new()
-	var state := GLTFState.new()
-	if file.append_from_file(path, state) != OK:
-		push_error("Can't read " + path)
-	var scene := file.generate_scene(state)
-	root.add_child(scene)
-	return scene
 
 
 # -- poses ---------------------------------------------------------------------
 
 
-func _bake_poses(model: SoldierModel) -> void:
+## His shield hangs flat against his left side: remember where its grip is.
+func _find_shield(part: MeshInstance3D) -> void:
 	_body_player.play("Idle")
 	_body_player.seek(0.0, true)
-	_shield_home = _own_pose()[_body.find_bone("LowerArm_L")]
-	_hand_home = _shield_home * _rest[_body.find_bone("Hand_L")]
+	var still := _own_pose()
+	_shield_home = still[_bone("LowerArm_L")]
+	for side: String in ["L", "R"]:
+		_hands_home[side] = still[_bone("Hand_" + side)] * _rest[_bone("Hand_" + side)] - still[_bone("Chest")] * _rest[_bone("Chest")]
+	var box := AABB()
+	for s in part.mesh.get_surface_count():
+		if part.mesh.surface_get_material(s).resource_name != "Shield_Back":
+			continue
+		var arrays := part.mesh.surface_get_arrays(s)
+		for i in arrays[Mesh.ARRAY_VERTEX].size():
+			var point: Vector3 = _shield_home * _rested(part, arrays, i)[0]
+			box = AABB(point, Vector3.ZERO) if i == 0 else box.expand(point)
+	_board_home = box.get_center()
+	_board_home.x = box.end.x  # its middle bulges outward
+	print("shield: ", box)
+
+
+func _bake_poses(model: SoldierModel) -> void:
 	var rows := 0
 	var all := PackedFloat32Array()
 	for clip: String in CLIPS:
@@ -128,20 +184,27 @@ func _bake_poses(model: SoldierModel) -> void:
 		var poses: Array[Array] = []
 		for source: String in CLIPS[clip][1]:
 			var library := _library_with(source)
-			var player: AnimationPlayer = _body_player if kind == "own" else library[1]
-			var length := player.get_animation(source).length
+			var player: AnimationPlayer = _body_player if kind in OWN else library[1]
+			var length: float = STABS[clip][-1][0] if kind == "stab" else player.get_animation(source).length
 			player.play(source)
 			for frame in maxi(2, int(length * FPS)):
-				player.seek(minf(frame / FPS, length - 0.001), true)
-				poses.append(_own_pose() if kind == "own" else _library_pose(library, kind, frame / FPS))
+				player.seek(fmod(minf(frame / FPS, length - 0.001), player.get_animation(source).length), true)
+				poses.append(_own_pose() if kind in OWN else _library_pose(library))
+		if STRIDES.has(clip):
+			_shorten(poses, STRIDES[clip])
+		if kind == "stab":
+			_stab(poses, STABS[clip])
+		elif kind == "shield":
+			_keep_sword_high(poses)
+		elif kind == "laden":
+			_lade(poses)
+		elif kind == "winded":
+			_wind(poses, held)
+		if kind in GUARDED:
+			_guard(poses, kind)
 		for i in poses.size():
-			_place_gear(poses[i], kind, held, float(i) / poses.size())
-			for t: Transform3D in poses[i]:
-				var b := t.basis
-				all.append_array([
-					b.x.x, b.y.x, b.z.x, t.origin.x, b.x.y, b.y.y, b.z.y, t.origin.y,
-					b.x.z, b.y.z, b.z.z, t.origin.z,
-				])
+			_place_gear(poses[i], kind, held, float(i) / poses.size(), i)
+			_write_pose(all, poses[i])
 		model.clips[clip] = [rows, poses.size()]
 		rows += poses.size()
 	model.poses = Image.create_from_data(
@@ -157,32 +220,8 @@ func _library_with(clip: String) -> Array:
 	return []
 
 
-## Each entry moves a point from the resting body to the posed one.
-func _own_pose() -> Array:
-	var pose := []
-	for i in _rest.size():
-		pose.append(_body.get_bone_global_pose(i) * Transform3D(Basis.IDENTITY, -_rest[i]))
-	return pose
-
-
-func _library_pose(library: Array, kind: String, time: float) -> Array:
+func _library_pose(library: Array) -> Array:
 	var turns := _turns(library)
-	if kind != "bare" and kind != "dying" and kind != "shield":
-		# Whatever the sword arm does, the shield arm keeps its guard.
-		var guard: Array = _libraries[1]
-		var player: AnimationPlayer = guard[1]
-		var was := player.current_animation
-		var at := player.current_animation_position if was else 0.0
-		player.play("Idle_Shield_Loop")
-		player.seek(fmod(time, 2.4), true)
-		var guarding := _turns(guard)
-		if was:
-			player.play(was)
-			player.seek(at, true)
-		var chest := _body.find_bone("Chest")
-		for name: String in LEFT_ARM:
-			var bone := _body.find_bone(name)
-			turns[bone] = turns[chest] * guarding[chest].inverse() * guarding[bone]
 	var skeleton: Skeleton3D = library[0]
 	var hips := skeleton.find_bone(SAME.Hips[_libraries.find(library)])
 	var moved := skeleton.get_bone_global_pose(hips).origin - skeleton.get_bone_global_rest(hips).origin
@@ -217,10 +256,164 @@ func _turns(library: Array) -> Array[Basis]:
 	return turns
 
 
+## Brings his left fist and the shield up between him and the enemy. Only when
+## his sword arm crosses to the left does the shield swing out of its way.
+func _guard(poses: Array[Array], kind: String) -> void:
+	var chest := _body.find_bone("Chest")
+	var hand := _body.find_bone("Hand_R")
+	var opened: Array[float] = []
+	var punched: Array[float] = []
+	for pose in poses:
+		var middle: Vector3 = pose[chest] * _rest[chest]
+		var fist: Vector3 = pose[hand] * _rest[hand] - middle
+		opened.append(0.0 if kind == "stab" else smoothstep(-0.30, 0.10, fist.x) * smoothstep(0.02, 0.22, fist.z))
+	for i in poses.size():
+		var share := float(i) / poses.size()
+		punched.append(sin(PI * smoothstep(0.15, 0.75, share)) if kind == "shield" else 0.0)
+	_guards.clear()
+	for i in poses.size():
+		var opening := 0.0
+		for k in range(-SMOOTH, SMOOTH + 1):
+			opening += opened[clampi(i + k, 0, poses.size() - 1)] / (2.0 * SMOOTH + 1.0)
+		var pose := poses[i]
+		var ahead: Vector3 = pose[chest].basis.z
+		var turn := Basis(Vector3.UP, atan2(ahead.x, ahead.z) * (0.0 if kind == "stab" else 0.3) + 0.65 * opening)
+		var grip := GRIP + Vector3(0.10 * opening, 0.02 * punched[i], 0.16 * punched[i] - 0.05 * opening)
+		var target: Vector3 = pose[chest] * _rest[chest] + turn * grip
+		if kind == "stab":
+			target.y -= 0.05  # room for the sword over the rim
+		target = _reach(pose, "L", target, Vector3(0.75, -0.6, -0.35))
+		# Fingers close round the grip, or they'd poke through the board.
+		_close_fist(pose, "L", 0.45)
+		var lean := Basis(Vector3.RIGHT, -0.07 + 0.12 * punched[i])
+		_guards.append(Transform3D(turn * lean, target))
+
+
+## The model's hands are open: shorter and thicker, they look closed.
+func _close_fist(pose: Array, side: String, share: float) -> void:
+	var hand := _body.find_bone("Hand_" + side)
+	var along := (_rest[hand] - _rest[_body.find_bone("LowerArm_" + side)]).normalized()
+	var fist := Basis.from_scale(Vector3.ONE * 1.15) * _squash(along, share)
+	pose[hand] = Transform3D(pose[hand].basis * fist, pose[hand] * _rest[hand]) * Transform3D(Basis.IDENTITY, -_rest[hand])
+
+
+## Shortens things along one direction.
+static func _squash(along: Vector3, share: float) -> Basis:
+	var less := along * (share - 1.0)
+	return Basis(Vector3.RIGHT + along.x * less, Vector3.UP + along.y * less, Vector3.BACK + along.z * less)
+
+
+## Poses every frame of a blow; see STABS. His feet never leave the ground.
+func _stab(poses: Array[Array], moments: Array) -> void:
+	_blades.clear()
+	for i in poses.size():
+		var now := _moment(moments, i / FPS)
+		var pose := poses[i]
+		var turn := Basis(Vector3.UP, now[2]) * Basis(Vector3.RIGHT, now[3])
+		_lean(pose, turn, Vector3(0, -0.12 * maxf(now[4], 0.0), now[4]))
+		_reach(pose, "R", now[0] + Vector3(0, 0, now[4]), Vector3(-1.0, -0.35, -0.45))
+		_close_fist(pose, "R", 0.55)
+		_blades.append(now[1].normalized())
+
+
+## While he shoves with the shield, the sword waits where the next stab starts.
+func _keep_sword_high(poses: Array[Array]) -> void:
+	var chest := _body.find_bone("Chest")
+	_blades.clear()
+	for pose in poses:
+		var moved: Vector3 = pose[chest] * _rest[chest] - _rest[chest]
+		_reach(pose, "R", OVER_RIM[0] + moved, Vector3(-1.0, -0.35, -0.45))
+		_close_fist(pose, "R", 0.55)
+		_blades.append(OVER_RIM[1].normalized())
+
+
+## Shorter, lower steps from the same run.
+func _shorten(poses: Array[Array], share: float) -> void:
+	var hips := _bone("Hips")
+	var level := 0.0
+	for pose in poses:
+		level += (pose[hips] * _rest[hips]).y / poses.size()
+	for pose in poses:
+		var middle: Vector3 = pose[hips] * _rest[hips]
+		# Less bob, straighter legs and a straighter back go with the shorter steps.
+		var upright := Basis(Vector3.RIGHT, -0.4 * (1.0 - share))
+		var drop := Transform3D(upright, middle + Vector3(0, (level - middle.y + 0.09) * (1.0 - share), 0)) * Transform3D(Basis.IDENTITY, -middle)
+		for side: String in ["L", "R"]:
+			var foot := _bone("Foot_" + side)
+			var at: Vector3 = pose[foot] * _rest[foot]
+			var hip := _bone("UpperLeg_" + side)
+			var knee := _bone("LowerLeg_" + side)
+			var out: Vector3 = pose[knee] * _rest[knee] - (pose[hip] * _rest[hip] + at) / 2 + Vector3.BACK * 0.15
+			var turn: Basis = pose[foot].basis
+			at.z = middle.z + (at.z - middle.z) * share
+			at.y = _rest[foot].y + (at.y - _rest[foot].y) * lerpf(share, 1.0, 0.3)
+			_bend(pose, [hip, knee, foot], drop * (pose[hip] * _rest[hip]), at, out)
+			turn = Basis(Quaternion(turn.orthonormalized()).slerp(Quaternion.IDENTITY, (1.0 - share) * 0.6))
+			pose[foot] = Transform3D(turn, pose[foot] * _rest[foot]) * Transform3D(Basis.IDENTITY, -_rest[foot])
+		for bone in _rest.size():
+			var name := _body.get_bone_name(bone)
+			if not (name.contains("Leg") or name.contains("Foot")):
+				pose[bone] = drop * pose[bone]
+
+
+## Running with it all: his shield flat against his side, where he carries it
+## standing still, his other hand low. Both swing against his legs.
+func _lade(poses: Array[Array]) -> void:
+	_guards.clear()
+	for pose in poses:
+		var stride: float = (pose[_bone("Foot_R")] * _rest[_bone("Foot_R")]).z - (pose[_bone("Foot_L")] * _rest[_bone("Foot_L")]).z
+		var chest: Vector3 = pose[_bone("Chest")] * _rest[_bone("Chest")]
+		for side: String in ["L", "R"]:
+			var swing := stride * (0.10 if side == "L" else -0.30)
+			var out := 1.0 if side == "L" else -1.0
+			var target: Vector3 = chest + _hands_home[side] + Vector3(0.03 * out, 0.07, 0.04 + swing)
+			target = _reach(pose, side, target, Vector3(0.35 * out, 0.0, -1.0))
+			_close_fist(pose, side, 0.55)
+			if side == "L":
+				var tilt := Basis(Vector3.RIGHT, 0.12 - 0.12 * stride)
+				var home: Vector3 = _shield_home * _rest[_bone("Hand_L")]
+				_guards.append(Transform3D(tilt, target) * Transform3D(Basis.IDENTITY, -home))
+
+
+## Run out: bent over the shield he has set down, back heaving, his other hand on
+## his knee or leaning on his javelin.
+func _wind(poses: Array[Array], held: String) -> void:
+	_guards.clear()
+	_blades.clear()
+	for i in poses.size():
+		var pose := poses[i]
+		var breath := sin(TAU * BREATHS * i / poses.size())
+		_lean(pose, Basis(Vector3.RIGHT, 0.62 - 0.07 * breath), Vector3(0, -0.07 + 0.012 * breath, -0.09), 0.45)
+		_reach(pose, "L", Vector3(0.24, 1.09, 0.44), Vector3(1.0, 0.1, -0.5))
+		_close_fist(pose, "L", 0.55)
+		_guards.append(Transform3D(Basis(Vector3.UP, 0.1) * Basis(Vector3.RIGHT, -0.10), Vector3(0.24, 0.55, 0.38)))
+		var knee: Vector3 = pose[_bone("LowerLeg_R")] * _rest[_bone("LowerLeg_R")]
+		var target := Vector3(-0.30, 1.16, 0.46) if held == "pilum" else knee + Vector3(-0.04, 0.16, 0.05)
+		_reach(pose, "R", target, Vector3(-1.0, 0.2, -0.4))
+		_close_fist(pose, "R", 0.55)
+		_blades.append(Vector3(-0.35, -0.45, 1.0).normalized())
+
+
+## Astride: thighs over the horse's sides, hands low and together on the reins.
+func _sit(pose: Array) -> void:
+	var hips := _body.find_bone("Hips")
+	for side: String in ["L", "R"]:
+		var out := 1.0 if side == "L" else -1.0
+		var thigh := _body.find_bone("UpperLeg_" + side)
+		var shin := _body.find_bone("LowerLeg_" + side)
+		var foot := _body.find_bone("Foot_" + side)
+		_aim(pose, thigh, shin, pose[hips] * _rest[thigh], Vector3(0.62 * out, -0.55, 0.62))
+		_aim(pose, shin, foot, pose[thigh] * _rest[shin], Vector3(-0.12 * out, -1.0, -0.22))
+		pose[foot] = Transform3D(Basis(Vector3.UP, 0.25 * out), pose[shin] * _rest[foot]) * Transform3D(Basis.IDENTITY, -_rest[foot])
+		_reach(pose, side, Vector3(0.07 * out, 1.13, 0.36), Vector3(0.8 * out, -0.7, -0.4))
+
+
 ## Fills in the columns after the bones. `share`: how far through the clip.
-func _place_gear(pose: Array, kind: String, held: String, share: float) -> void:
+func _place_gear(pose: Array, kind: String, held: String, share: float, frame: int) -> void:
 	var hidden := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0, 1, 0))
 	var hand := _body.find_bone("Hand_R")
+	if kind == "riding":
+		_sit(pose)
 	var fist: Transform3D = pose[hand]
 	if held == "raised":
 		_raise_arm(pose, share)
@@ -230,10 +423,14 @@ func _place_gear(pose: Array, kind: String, held: String, share: float) -> void:
 	var palm := fist * (_rest[hand] + along * 0.085)
 	# The sword is modelled along +Y from the grip.
 	var blade := fist.basis * Vector3(0, 0, 1)
-	if kind == "own":  # a hanging arm carries it low, point forward
+	if kind in ["own", "march"]:  # a hanging arm carries it low, point forward
 		blade = Vector3(0.05, 0.35, 1.0)
 	elif held == "raised":
 		blade = Vector3(-0.1, 1.0, 0.25)
+	elif kind == "laden":  # low, point forward and a little out
+		blade = Vector3(-0.12, 0.05, 1.0)
+	elif kind in ["stab", "shield", "winded"]:
+		blade = _blades[frame]
 	pose.resize(COLUMNS)
 	pose[SWORD] = hidden
 	pose[PILUM] = hidden
@@ -241,30 +438,37 @@ func _place_gear(pose: Array, kind: String, held: String, share: float) -> void:
 	if held == "sword" or held == "raised":
 		pose[SWORD] = Transform3D(_along(blade.normalized(), fist.basis * along), palm)
 		pose[SHEATHED] = hidden
-	elif held == "pilum":
+	elif held == "pilum" and kind == "own":
 		pose[PILUM] = fist
+	elif held == "pilum":  # level at his side, or stood on its butt
+		var aim := Basis(Quaternion(SHAFT, Vector3(0.05, 0.12, 1).normalized() if kind == "laden" else Vector3(0.02, 1, -0.06).normalized()))
+		pose[PILUM] = Transform3D(aim, palm) * Transform3D(Basis.IDENTITY, -(_rest[hand] + along * 0.085))
 	elif held == "thrown" and share < 0.42:
 		# Level over the shoulder, whatever the wrist does.
-		var shaft := Vector3(0.6, 0.81, 0.07).normalized()
-		var aim := Basis(Quaternion(shaft, Vector3(0, 0.18, 1).normalized()))
+		var aim := Basis(Quaternion(SHAFT, Vector3(0, 0.18, 1).normalized()))
 		pose[PILUM] = Transform3D(aim, palm) * Transform3D(Basis.IDENTITY, -(_rest[hand] + along * 0.085))
 	match kind:
 		"own":
 			pose[SHIELD] = pose[_body.find_bone("LowerArm_L")]
-		"bare":
-			pose[SHIELD] = hidden  # men who run throw it away
+		"laden":
+			pose[SHIELD] = _guards[frame] * _shield_home
+		"riding":
+			pose[SHIELD] = hidden
 			pose[SHEATHED] = hidden
 		_:
-			# Upright and facing forward, pushed around by the left hand.
-			var left: Vector3 = pose[_body.find_bone("Hand_L")] * _rest[_body.find_bone("Hand_L")]
-			var chest: Basis = pose[_body.find_bone("Chest")].basis
-			var facing := atan2(chest.z.x, chest.z.z) * 0.5
-			var turn := Basis(Vector3.UP, facing)
 			if kind == "dying":  # it falls flat beside him
+				var left: Vector3 = pose[_body.find_bone("Hand_L")] * _rest[_body.find_bone("Hand_L")]
 				var down := smoothstep(0.1, 0.6, share)
-				turn = Basis(Vector3.UP, 0.5 * down) * Basis(Vector3.RIGHT, -PI / 2 * down)
-				left = left.lerp(Vector3(0.75, 0.1, 0.15), down)
-			pose[SHIELD] = Transform3D(turn, left) * Transform3D(Basis.IDENTITY, -_hand_home) * _shield_home
+				var turn := Basis(Vector3.UP, 0.5 * down) * Basis(Vector3.RIGHT, -PI / 2 * down)
+				pose[SHIELD] = _held_shield(Transform3D(turn, left.lerp(Vector3(0.75, 0.05, 0.15), down)))
+			else:
+				pose[SHIELD] = _held_shield(_guards[frame])
+
+
+## The shield with its grip in a fist at `held`, facing the way `held` does.
+func _held_shield(held: Transform3D) -> Transform3D:
+	var faces := Basis(Vector3.UP, -PI / 2)  # from his left side to his front
+	return held * Transform3D(faces, Vector3(0, 0, KNUCKLES)) * Transform3D(Basis.IDENTITY, -_board_home) * _shield_home
 
 
 func _raise_arm(pose: Array, share: float) -> void:
@@ -279,26 +483,21 @@ func _raise_arm(pose: Array, share: float) -> void:
 		at = pose[bone] * _rest[next]
 
 
-func _along(y: Vector3, hint: Vector3) -> Basis:
-	var x := y.cross(hint).normalized()
-	return Basis(x, y, x.cross(y))
-
-
 # -- mesh ----------------------------------------------------------------------
 
 const CELL := 256
+const CREST_FROM := Vector3(0, 1.70, -0.01)  # the middle of his head
+const CREST_CELL := 15  # a square of the picture nothing else uses
+const STUFF := {
+	"Cloth_Crimson": Stuff.CLOTH, "Scutum_A": Stuff.BOARD, "Shield_Back": Stuff.BOARD_BACK,
+	"Skin_2": Stuff.SKIN, "Face_A": Stuff.SKIN, "Hair_Dark_Brown": Stuff.HAIR, "Plate": Stuff.ARMOUR,
+}
 const PAINTED := ["Face_A", "Scutum_A"]  # everything else gets one flat colour
 ## How much of a material takes the team's colour, and how much it shines.
-const TEAM_SHARE := {"Cloth_Crimson": 1.0, "Scutum_A": 0.95}  # not 1: the shader knows a shield by it
+const TEAM_SHARE := {"Cloth_Crimson": 1.0, "Scutum_A": 1.0}
 const SHINE := {"Plate": 1.0, "Bronze": 0.8, "Iron": 0.5, "Blade": 1.0}
 
-var _points := PackedVector3Array()
-var _normals := PackedVector3Array()
-var _uvs := PackedVector2Array()
-var _looks := PackedVector2Array()  # team share, shine
-var _grips := PackedFloat32Array()  # bone, weight, bone, weight
 var _made_of: Array[String] = []  # each point's material
-var _indices := PackedInt32Array()
 
 
 func _bake_mesh(model: SoldierModel, part: MeshInstance3D) -> void:
@@ -307,12 +506,14 @@ func _bake_mesh(model: SoldierModel, part: MeshInstance3D) -> void:
 	for s in count:
 		_add_surface(part, s, skin)
 	_add_sword(skin, count)
+	skin.fill_rect(Rect2i(Vector2i(CREST_CELL % 4, CREST_CELL / 4) * CELL, Vector2i.ONE * CELL), Color(0.52, 0.03, 0.03))
+	_add_crest(Part.CREST_LONG)
+	_add_crest(Part.CREST_WIDE)
+	_add_cloak()
 	model.skin = skin
 	for most: int in DETAIL:
 		model.meshes.append(_simplified(most))
 	model.meshes.append(_blocky())
-	for mesh in model.meshes:
-		print(mesh.surface_get_array_index_len(0) / 3, " triangles")
 
 
 func _add_surface(part: MeshInstance3D, s: int, skin: Image) -> void:
@@ -320,9 +521,6 @@ func _add_surface(part: MeshInstance3D, s: int, skin: Image) -> void:
 	var paint: BaseMaterial3D = part.mesh.surface_get_material(s)
 	var name := paint.resource_name
 	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
-	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
-	var each := bones.size() / vertices.size()
 	var start := _points.size()
 	var cell := Vector2i(s % 4, s / 4) * CELL
 	var uvs := PackedVector2Array()
@@ -338,28 +536,14 @@ func _add_surface(part: MeshInstance3D, s: int, skin: Image) -> void:
 		span = high - low
 	_paint_cell(skin, cell, paint, low, span, name in PAINTED)
 	for i in vertices.size():
-		var point := Vector3.ZERO
-		var normal := Vector3.ZERO
-		var best := Vector4.ZERO
-		for k in each:
-			var weight := weights[i * each + k]
-			if weight <= 0.0:
-				continue
-			var bone := part.skin.get_bind_bone(bones[i * each + k])
-			if part.skin.get_bind_name(bones[i * each + k]):
-				bone = _body.find_bone(part.skin.get_bind_name(bones[i * each + k]))
-			var placed := _body.get_bone_global_rest(bone) * part.skin.get_bind_pose(bones[i * each + k])
-			point += weight * (placed * vertices[i])
-			normal += weight * (placed.basis.inverse().transposed() * arrays[Mesh.ARRAY_NORMAL][i])
-			if weight > best.y:
-				best = Vector4(bone, weight, best.x, best.y)
-			elif weight > best.w:
-				best = Vector4(best.x, best.y, bone, weight)
-		if name in ["Plate", "Bronze"] and _body.get_bone_name(int(best.x)) == "Head":
+		var rested := _rested(part, arrays, i)
+		var point: Vector3 = rested[0]
+		var normal: Vector3 = rested[1]
+		var best: Vector4 = rested[2]
+		var helmet := name in ["Plate", "Bronze"] and _body.get_bone_name(int(best.x)) == "Head"
+		if helmet:
 			# The helmet's inside and outside get merged: light it as one dome.
 			normal = point - (_rest[int(best.x)] + Vector3.UP * 0.03)
-		var total := best.y + best.w
-		best = Vector4(best.x, best.y / total, best.z, best.w / total)
 		var held := _gear(name, int(best.x), point)
 		if held:
 			best = Vector4(held, 1.0, held, 0.0)
@@ -367,6 +551,8 @@ func _add_surface(part: MeshInstance3D, s: int, skin: Image) -> void:
 		_points.append(point)
 		_normals.append(normal.normalized())
 		_grips.append_array([best.x, best.y, best.z, best.w])
+		var stuff: int = Stuff.METAL if helmet else STUFF.get(name, Stuff.PLAIN)
+		_tags.append(_tag(Part.HELMET if helmet else Part.BODY, stuff))
 		_looks.append(Vector2(TEAM_SHARE.get(name, 0.0), SHINE.get(name, 0.0)))
 		var inside := (uvs[i] - low) / span if uvs else Vector2(0.5, 0.5)
 		inside = inside.clamp(Vector2.ONE * 0.01, Vector2.ONE * 0.99)
@@ -428,6 +614,58 @@ func _add_sword(skin: Image, cell_index: int) -> void:
 	_add_rings([[-0.09, 0.0, 0.0], [-0.07, 0.028, 0.026], [-0.045, 0.0, 0.0]], wood, 0.0)
 
 
+## A brush of horsehair over the helmet: front to back for an optio, ear to
+## ear for a centurion.
+func _add_crest(part: int) -> void:
+	var points := PackedVector3Array()
+	var steps := 18
+	for i in steps + 1:
+		var angle := lerpf(-0.15, PI + 0.35, float(i) / steps) if part == Part.CREST_LONG else lerpf(0.05, PI - 0.05, float(i) / steps)
+		var out := Vector3(0, sin(angle), cos(angle)) if part == Part.CREST_LONG else Vector3(cos(angle), sin(angle), 0)
+		var side := Vector3.RIGHT if part == Part.CREST_LONG else Vector3.BACK
+		var tall := 0.215 + 0.045 * sin(clampf(angle, 0.0, PI)) + 0.012 * (i % 2)  # ragged
+		for row: Array in [[0.125, -0.014], [tall, -0.030], [tall, 0.030], [0.125, 0.014]]:
+			points.append(CREST_FROM + out * row[0] + side * row[1])
+	var faces := PackedInt32Array()
+	for i in steps:
+		for k in 3:
+			var a := i * 4 + k
+			faces.append_array([a, a + 1, a + 4, a + 1, a + 5, a + 4])
+	_add_made(points, faces, part, "Head")
+
+
+## A cloak down his back, from the shoulders to the calves.
+func _add_cloak() -> void:
+	var points := PackedVector3Array()
+	const WIDE := 9
+	const ROWS := 9
+	for row in ROWS:
+		var down := float(row) / (ROWS - 1)
+		for i in WIDE:
+			var across := (float(i) / (WIDE - 1) - 0.5) * 2.0
+			var fold := 0.022 * down * cos(i * PI)
+			var wrap := 0.15 * across * across * (1.0 - 0.6 * down)
+			points.append(Vector3(
+				across * lerpf(0.23, 0.36, down), lerpf(1.50, 0.50, down) - 0.03 * across * across,
+				lerpf(-0.165, -0.30, down) + wrap + fold
+			))
+	_add_made(points, _sheet(points.size(), WIDE), Part.CLOAK, "Chest")
+
+
+func _add_made(points: PackedVector3Array, faces: PackedInt32Array, part: int, bone_name: String) -> void:
+	var uv := (Vector2(CREST_CELL % 4, CREST_CELL / 4) + Vector2(0.5, 0.5)) / 4.0
+	var bone := _body.find_bone(bone_name)
+	var hips := _body.find_bone("Hips")
+	var grip := func(point: Vector3) -> Vector4:
+		if part != Part.CLOAK:
+			return Vector4(bone, 1, bone, 0)
+		var high := smoothstep(0.95, 1.35, point.y)
+		return Vector4(bone, high, hips, 1.0 - high) if high >= 0.5 else Vector4(hips, 1.0 - high, bone, high)
+	_add_shape(points, faces, uv, Vector2(1, 0), _tag(part, Stuff.CLOTH, Vector2(1, 0)), grip)
+	for i in points.size():
+		_made_of.append("Added")
+
+
 func _add_rings(rings: Array, cell: int, shine: float) -> void:
 	var uv := (Vector2(cell % 4, cell / 4) + Vector2(0.5, 0.5)) / 4.0
 	for i in rings.size() - 1:
@@ -448,6 +686,7 @@ func _add_rings(rings: Array, cell: int, shine: float) -> void:
 				_normals.append(normal)
 				_uvs.append(uv)
 				_looks.append(Vector2(0, shine))
+				_tags.append(_tag(Part.BODY, Stuff.PLAIN))
 				_grips.append_array([SWORD, 1.0, SWORD, 0.0])
 			for face: Array in [[0, 1, 2], [0, 2, 3]]:
 				var a: Vector3 = corners[face[0]]
@@ -475,13 +714,6 @@ func _simplified(most: int) -> ArrayMesh:
 	return _mesh(best)
 
 
-func _mesh(arrays: Array) -> ArrayMesh:
-	var mesh := ArrayMesh.new()
-	var layout := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, layout)
-	return mesh
-
-
 ## `wanted`: only these materials of only this column, or everything.
 func _merged(size: float, column := -1, wanted := []) -> Array:
 	var where := {}  # cube -> new index
@@ -491,6 +723,7 @@ func _merged(size: float, column := -1, wanted := []) -> Array:
 	var totals: Array[int] = []
 	var uvs := PackedVector2Array()
 	var looks := PackedVector2Array()
+	var tags := PackedColorArray()
 	var grips := PackedFloat32Array()
 	for i in _points.size():
 		var bone := int(_grips[i * 4])
@@ -504,8 +737,8 @@ func _merged(size: float, column := -1, wanted := []) -> Array:
 			cube *= FINENESS.get(_body.get_bone_name(bone), 1.0)
 		elif bone != SHIELD:  # a shaft is thinner than any cube that suits a body
 			cube = minf(size, 0.03)
-		var key := [Vector3i((_points[i] / cube).round()), bone, _looks[i], Vector2i(_uvs[i] * 4.0), facing]
-		if bone == SWORD:
+		var key := [Vector3i((_points[i] / cube).round()), bone, _looks[i], Vector2i(_uvs[i] * 4.0), facing, _tags[i]]
+		if bone == SWORD or _made_of[i] == "Added":
 			key = [i]
 		if not where.has(key):
 			where[key] = points.size()
@@ -514,6 +747,7 @@ func _merged(size: float, column := -1, wanted := []) -> Array:
 			totals.append(0)
 			uvs.append(Vector2.ZERO)
 			looks.append(_looks[i])
+			tags.append(_tags[i])
 			grips.append_array(_grips.slice(i * 4, i * 4 + 4))
 		var at: int = where[key]
 		points[at] += _points[i]
@@ -544,6 +778,7 @@ func _merged(size: float, column := -1, wanted := []) -> Array:
 	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(normals)
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	arrays[Mesh.ARRAY_TEX_UV2] = looks
+	arrays[Mesh.ARRAY_COLOR] = tags
 	arrays[Mesh.ARRAY_CUSTOM0] = grips
 	arrays[Mesh.ARRAY_INDEX] = indices
 	return arrays
@@ -571,50 +806,11 @@ func _blocky() -> ArrayMesh:
 ## A tapered tube round every point of one material on one bone.
 func _add_block(all: Array, column: int, material: String, along: Vector3, sides: int) -> void:
 	var picked := PackedInt32Array()
-	var low := INF
-	var high := -INF
 	for i in _points.size():
 		var bone := int(_grips[i * 4])
 		if material == "Cloth_Crimson" and column == 0 and _body.get_bone_name(mini(bone, 16)).begins_with("UpperLeg"):
 			bone = 0  # his tunic hangs over his thighs
 		if bone == column and _made_of[i] == material:
 			picked.append(i)
-			low = minf(low, _points[i].dot(along))
-			high = maxf(high, _points[i].dot(along))
-	var u := along.cross(Vector3.BACK if absf(along.z) < 0.9 else Vector3.UP).normalized()
-	var v := u.cross(along)
-	var uv := (Vector2(Vector2i(_uvs[picked[0]] * 4.0)) + Vector2.ONE * 0.5) / 4.0
-	var start: int = all[Mesh.ARRAY_VERTEX].size()
-	for end in 2:
-		var least := Vector2.INF
-		var most := -Vector2.INF
-		for i in picked:
-			var share := (_points[i].dot(along) - low) / (high - low)
-			if absf(share - end) < 0.4:
-				var flat := Vector2(_points[i].dot(u), _points[i].dot(v))
-				least = least.min(flat)
-				most = most.max(flat)
-		var middle := (least + most) / 2
-		var half := (most - least) / 2 * (1.0 if sides > 4 else 1.15)
-		if end and material == "Plate" and _body.get_bone_name(mini(column, 16)) == "Head":
-			half *= 0.55  # a helmet is round on top
-		for side in sides:
-			var angle := TAU * (side + 0.5) / sides
-			var out := u * cos(angle) + v * sin(angle)
-			all[Mesh.ARRAY_VERTEX].append(
-				along * (high if end else low) + u * (middle.x + cos(angle) * half.x)
-				+ v * (middle.y + sin(angle) * half.y)
-			)
-			all[Mesh.ARRAY_NORMAL].append((out + along * (0.5 if end else -0.5)).normalized())
-			all[Mesh.ARRAY_TEX_UV].append(uv)
-			all[Mesh.ARRAY_TEX_UV2].append(_looks[picked[0]])
-			all[Mesh.ARRAY_CUSTOM0].append_array([column, 1.0, column, 0.0])
-	for side in sides:
-		var next := (side + 1) % sides
-		all[Mesh.ARRAY_INDEX].append_array([
-			start + side, start + next, start + sides + side,
-			start + next, start + sides + next, start + sides + side,
-		])
-	for side in range(1, sides - 1):
-		all[Mesh.ARRAY_INDEX].append_array([start, start + side + 1, start + side])
-		all[Mesh.ARRAY_INDEX].append_array([start + sides, start + sides + side, start + sides + side + 1])
+	var round_top := 0.55 if material == "Plate" and _body.get_bone_name(mini(column, 16)) == "Head" else 1.0
+	_add_tube(all, picked, column, along, sides, round_top)

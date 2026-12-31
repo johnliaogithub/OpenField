@@ -1,5 +1,7 @@
 shader_type spatial;
 
+#include "mist.gdshaderinc"
+
 varying vec3 world;
 
 void vertex() {
@@ -14,4 +16,5 @@ void fragment() {
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(flow * 0.05, 0.0, flow * 0.07, 0.0)).xyz);
 	ROUGHNESS = 0.12;
 	SPECULAR = 0.6;
+	MIST;
 }

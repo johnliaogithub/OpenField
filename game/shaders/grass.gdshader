@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode cull_disabled;
 
+#include "mist.gdshaderinc"
+
 uniform vec3 tint : source_color;
 uniform float sway;
 varying float up;
@@ -19,4 +21,5 @@ void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
+	MIST;
 }

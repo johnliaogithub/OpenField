@@ -31,6 +31,10 @@ class SoldierClassConfig:
     armor_reduction: float = 0.15
     shield_block: float = 0.15
     morale_fragility: float = 1.0
+    charge_distance: float = 0.0  # 0 = never charges
+    charge_speed: float = 3.0
+    charge_impact: float = 0.0  # extra damage of the first blow, 0.5 = +50%
+    loose_reach: float = 0.0  # 0 = keeps formation when attacking
 
     def to_engine(self) -> core.SoldierClass:
         """A fresh core.SoldierClass each call -- it's a mutable bound
@@ -49,6 +53,10 @@ class SoldierClassConfig:
         soldier_class.armor_reduction = self.armor_reduction
         soldier_class.shield_block = self.shield_block
         soldier_class.morale_fragility = self.morale_fragility
+        soldier_class.charge_distance = self.charge_distance
+        soldier_class.charge_speed = self.charge_speed
+        soldier_class.charge_impact = self.charge_impact
+        soldier_class.loose_reach = self.loose_reach
         return soldier_class
 
 
@@ -81,6 +89,9 @@ class PolicyConfig:
     # reforms instead -- without a cap, pursuit never resolves once a target
     # is faster or already has a lead. See policies/heuristic/century_fsm.py.
     max_pursuit_distance: float = 60.0
+    # In the command game: whether a Century told to hold fights from its ranks.
+    # If not, it rushes any enemy who comes close.
+    stands_fast: bool = True
 
 
 @dataclass(frozen=True)

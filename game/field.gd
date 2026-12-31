@@ -13,10 +13,13 @@ const WATER_LEVEL := -1.1
 ## The part of the field feet can wear down, in battle x and y: one dot a metre.
 const WEAR_FROM := Vector2(-150, -200)
 const WEAR_SIZE := Vector2i(512, 400)
-const WEAR := [0, 3, 2, 5, 3, 0]  # by a man's state, each step
+const WEAR := [0, 3, 2, 5, 3, 0, 0, 1]  # by a man's state, each step
 ## Grass that follows the camera, by quality: tufts, and metres across.
 const TURF := [[7000, 46.0], [16000, 64.0], [36000, 90.0]]
 const TURF_CEILING := 70.0  # metres up, where tufts are too small to see
+
+var solids := PackedVector3Array()  # what a horse can't pass: x, y, radius
+var trees := PackedVector2Array()
 
 var _river_y := PackedFloat32Array()  # the river's y at each metre of x, from -HALF - 100
 var _hill := Vector2(1e6, 0)
@@ -35,7 +38,7 @@ func at(x: float, y: float, above := 0.0) -> Vector3:
 	return Vector3(-y, height(x, y) + above, -x)
 
 
-func _river_distance(x: float, y: float) -> float:
+func river_distance(x: float, y: float) -> float:
 	if _river_y.is_empty():
 		return 1e6
 	var i := clampi(int(x + HALF + 100.0), 0, _river_y.size() - 1)
@@ -50,7 +53,7 @@ func height(x: float, y: float) -> float:
 	if from_centre > 215.0:
 		var far := smoothstep(215.0, 480.0, from_centre)
 		rise += far * (16.0 + 46.0 * (_far_noise.get_noise_2d(x, y) + 0.35))
-	var river := _river_distance(x, y)
+	var river := river_distance(x, y)
 	rise *= smoothstep(12.0, 70.0, river) if river < 70.0 else 1.0
 	return rise - 3.2 * (1.0 - smoothstep(6.0, 14.0, river))
 
@@ -152,7 +155,7 @@ func _build_ground(farm: Vector2, camp: Vector2) -> void:
 			var y := CENTRE.y + HALF - column * CELL
 			var i := row * side + column
 			points[i] = at(x, y)
-			var sand := 1.0 - smoothstep(9.0, 17.0, _river_distance(x, y))
+			var sand := 1.0 - smoothstep(9.0, 17.0, river_distance(x, y))
 			var yard := Vector2((x - camp.x) / 17.0, (y - camp.y) / 42.0)
 			var lane := Vector2((x - farm.x) / 24.0, (y - farm.y) / 30.0)
 			var worn := 1.0 - smoothstep(0.7, 1.15, yard.length())
@@ -216,6 +219,9 @@ func _place(model: String, x: float, y: float, tall: float, turn := 0.0) -> void
 	scene.scale = Vector3.ONE * tall / _box(scene).size.y
 	scene.rotation.y = turn
 	scene.position = at(x, y, -0.1)
+	if tall > 2.5:
+		var size := _box(scene).size * scene.scale.x
+		solids.append(Vector3(x, y, maxf(size.x, size.z) / 2))
 	var parts := scene.find_children("*", "MeshInstance3D", true, false)
 	if scene is MeshInstance3D:
 		parts.append(scene)
@@ -274,11 +280,12 @@ func _build_woods() -> void:
 		var x := CENTRE.x + _random.randf_range(-HALF, HALF) * 0.95
 		var y := CENTRE.y + _random.randf_range(-HALF, HALF) * 0.95
 		var clear := Vector2((x - CENTRE.x) / 200.0, (y - CENTRE.y) / 165.0).length()
-		if clear < 1.0 or _river_distance(x, y) < 20.0:
+		if clear < 1.0 or river_distance(x, y) < 20.0:
 			continue
 		if _noise.get_noise_2d(x * 0.8, y * 0.8) < 0.02 and i % 9:
 			continue
 		var spot := Vector3(x, y, _random.randf_range(8.0, 17.0))
+		trees.append(Vector2(x, y))
 		if i % 7:
 			pines[i % 3].append(spot)
 		else:
@@ -301,7 +308,7 @@ func _build_turf(count: int, span: float) -> void:
 	_turf_span = span
 	var many := MultiMesh.new()
 	many.transform_format = MultiMesh.TRANSFORM_3D
-	many.mesh = _blade_mesh(0.10)
+	many.mesh = _tuft_mesh()
 	many.instance_count = count
 	for i in count:
 		var turned := Basis(Vector3.UP, _random.randf() * TAU).scaled(Vector3(1, _random.randf_range(0.2, 0.5), 1))
@@ -338,12 +345,28 @@ func _scatter(mesh: Mesh, spots: PackedVector3Array, paint: Material, shadow := 
 	add_child(shown)
 
 
+## Thin blades leaning out from one root.
+func _tuft_mesh() -> ArrayMesh:
+	var points := PackedVector3Array()
+	for i in 6:
+		var way := Vector3(cos(i * 2.4), 0, sin(i * 2.4))
+		var across := Vector3(-way.z, 0, way.x) * 0.022
+		var root := way * 0.05 * (i % 3)
+		var tip := way * (0.12 + 0.09 * (i % 3)) + Vector3.UP * (0.65 + 0.35 * fmod(i * 0.62, 1.0))
+		points.append_array([root - across, root + across, tip])
+	return _triangles(points)
+
+
 func _blade_mesh(width: float) -> ArrayMesh:
 	var points := PackedVector3Array()
 	for i in 3:
 		var across := Vector3(cos(i * 2.1), 0, sin(i * 2.1)) * width
 		var root := Vector3(sin(i * 4.0), 0, cos(i * 4.0)) * width
 		points.append_array([root - across, root + across, root * 1.8 + Vector3.UP])
+	return _triangles(points)
+
+
+func _triangles(points: PackedVector3Array) -> ArrayMesh:
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = points

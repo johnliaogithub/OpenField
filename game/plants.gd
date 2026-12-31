@@ -4,12 +4,9 @@ extends RefCounted
 ## vertex. Every one stands on y = 0.
 
 
-static func paint() -> StandardMaterial3D:
-	var paint := StandardMaterial3D.new()
-	paint.vertex_color_use_as_albedo = true
-	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
-	paint.roughness = 1.0
-	paint.metallic_specular = 0.1
+static func paint() -> ShaderMaterial:
+	var paint := ShaderMaterial.new()
+	paint.shader = preload("res://shaders/plain.gdshader")
 	return paint
 
 

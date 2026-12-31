@@ -1,5 +1,7 @@
 shader_type spatial;
 
+#include "mist.gdshaderinc"
+
 uniform sampler2D blotches : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D wear : repeat_disable, filter_linear;  // see Field.trample
 uniform vec2 wear_from;
@@ -37,4 +39,5 @@ void fragment() {
 	NORMAL = normalize(abs(area) * NORMAL - slope);
 	ROUGHNESS = mix(1.0, 0.5, mud * smoothstep(0.6, 0.35, clod));  // puddles
 	SPECULAR = mix(0.1, 0.35, mud);
+	MIST;
 }

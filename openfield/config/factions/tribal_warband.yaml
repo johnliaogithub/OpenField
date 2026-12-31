@@ -1,7 +1,7 @@
-# Generic placeholder tribal warband opponent: looser formation (lower
-# shield_block/armor), no thrown-weapon phase, faster individually but
-# breaks as a unit sooner (high morale_fragility), and follows orders less
-# reliably (low loyalty) -- a plausible foil for the Roman legion, not a
+# Generic placeholder tribal warband opponent: runs at the enemy from 25 m, hits
+# hard on arrival and fights man by man instead of in ranks. No javelins, little
+# armour, faster individually, breaks a little sooner (morale_fragility), and
+# follows orders less reliably (low loyalty) -- a plausible foil for the Roman legion, not a
 # specific historical culture. Real historical factions (Gauls, Carthage,
 # ...) are a future data addition, same schema. See docs/combat_formulas.md.
 name: tribal_warband
@@ -15,10 +15,14 @@ soldier_class:
   has_missile: false
   missile_range: 0.0
   missile_damage: 0.0
-  skill: 0.0
+  skill: 0.03
   armor_reduction: 0.05
-  shield_block: 0.05
-  morale_fragility: 1.35
+  shield_block: 0.15
+  morale_fragility: 1.05
+  charge_distance: 25.0
+  charge_speed: 3.4
+  charge_impact: 0.75
+  loose_reach: 12.0
 
 formation:
   century_ranks: 6  # shallower than Rome's disciplined 8-deep line, but not absurdly thin at realistic century sizes
@@ -36,3 +40,4 @@ policy:
   aggression: 0.85
   engage_distance: 25.0
   max_pursuit_distance: 70.0
+  stands_fast: false

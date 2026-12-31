@@ -28,10 +28,13 @@ object per line, built in `openfield/rendering/live_server.py`, read in
 is safe; renaming or removing one isn't.
 
 - `welcome`, once: `sides` (0 player, 1 enemy, one per man), `places`, `river`,
-  `headquarters`, `seconds_per_step`, `officers`.
+  `headquarters`, `seconds_per_step`, `officers`. `centuries` (one unit number per
+  man) and `factions` (config names, player's first) decide how men look:
+  `tribal_warband` is drawn as men with axes and spears, anything else as Romans.
 - `step`, once per simulated second:
   - `soldiers`: base64 of float32, four per man: x, y, state, facing. State: 0
-    forming, 1 advancing, 2 throwing, 3 melee, 4 running away, 5 dead.
+    forming, 1 advancing, 2 throwing, 3 melee, 4 running away, 5 dead, 6 unseen,
+    7 rallying: he stands for 8 s, facing what he ran from, then jogs back.
   - `events`: `[who, whom, kind]`; kind 0 blow, 1 killing blow, 2 javelin.
   - `posts` (your officers), `enemies`, `riders`, `log`, `fighting` (men left on
     each side), `time`, `speed`, `result`, and `enemy_plan` once it's over.
@@ -141,6 +144,14 @@ Background: `docs/command.md` (how the game works), `docs/decisions.md` (why),
 
 Newest first: date, who, what the other one needs to know. Delete it once dealt with.
 
+- 2026-12-31, Visuals: `welcome` gained `centuries` and `factions` (see above). A
+  new faction needs a look in `game/army.gd`, or it's drawn as Romans. The horse
+  and rider in `game/horse.gd` are ready for cavalry, a few at a time: hundreds
+  would need drawing the way soldiers are.
+- 2026-12-31, Visuals: a new soldier state needs a line in `army.gd` (`_choose_clip`)
+  and a number in `WEAR` in `field.gd`. What a man holds (javelin, sword, nothing) is
+  worked out in `army.gd` from his states and how near the enemy is; Python isn't
+  asked. Leg speed follows real speed, so men who flee at 1.4 m/s look slow.
 - 2026-12-31, Visuals: the first-person window works against your Python side,
   from planning to the result. John hasn't tried it on his graphics card yet.
   Anything new drawn on the field needs its own shader ending in `MIST;` (see

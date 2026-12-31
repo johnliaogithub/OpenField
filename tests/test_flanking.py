@@ -204,9 +204,16 @@ def test_going_beside_an_enemy_who_gives_chase_is_not_a_race_off_the_map() -> No
     )
     session._enemy._decide = lambda wing: Move(target="left")
     session.staff.send_order("Marcus, go round their left")
+    unit = session.staff.posts[0].unit_id
+    fought = 0
     for _ in range(350):
         session.advance()
-        assert abs(session.env.fighting_position(session.staff.posts[0].unit_id)[1]) < 200
+        stats = session.env.unit_stats(unit)
+        if stats.alive == stats.routing:
+            break  # beaten: the last survivors may run where they like
+        fought += session.staff.posts[0].in_contact
+        assert abs(session.env.fighting_position(unit)[1]) < 200
+    assert fought > 60
 
 
 def field_with(me, *enemies, men=80):

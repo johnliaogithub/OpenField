@@ -10,7 +10,7 @@ from openfield.command.battlefield import distance
 from openfield.command.enemy import EnemySetup
 from openfield.command.staff import RIDER_SPEED
 from openfield.game import ENEMY, PLAYER, GameSession
-from openfield.rendering.live_server import MARGIN_M, UNSEEN, LiveServer
+from openfield.rendering.live_server import MARGIN_M, RALLYING, UNSEEN, LiveServer
 
 
 def _session(planning: bool = False) -> GameSession:
@@ -138,3 +138,13 @@ def test_the_mist_lifts_when_the_battle_is_over():
     step = server.step_message()
     assert (_soldiers(step)[:, 2] != UNSEEN).all()
     assert len(step["enemies"]) == 3 and None not in step["fighting"]
+
+
+def test_the_window_is_told_who_is_getting_his_breath_back():
+    session = _session()
+    server = _server(session)
+    table = session.env.soldier_table.copy()
+    table[0, 7] = 1.0
+    session.env.soldier_table = table
+    states = _soldiers(server.step_message())[:, 2]
+    assert states[0] == RALLYING and (states[1:] != RALLYING).all()

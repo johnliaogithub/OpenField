@@ -16,6 +16,7 @@ add_executable(openfield_tests
   test_determinism.cpp
   test_fatigue.cpp
   test_crowding.cpp
+  test_charge.cpp
 )
 target_link_libraries(openfield_tests PRIVATE openfield_core Catch2::Catch2WithMain)
 

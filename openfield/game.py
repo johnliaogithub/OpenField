@@ -12,6 +12,7 @@ from openfield.command.enemy import EnemySetup, ScriptedEnemy
 from openfield.command.officer import ROSTER, WINGS, Officer
 from openfield.command.staff import CommandStaff
 from openfield.env import OpenFieldParallelEnv
+from openfield.factions import load_named_faction
 from openfield.policies.heuristic.line_centurion import LineCenturionPolicy
 from openfield.scenario import ScenarioSpec
 
@@ -64,9 +65,12 @@ class GameSession:
             planning=planning,
         )
         self._enemy = ScriptedEnemy(self.env, self.enemy_setup)
-        self._centurion = LineCenturionPolicy()
+        policies = [
+            LineCenturionPolicy(load_named_faction(name).policy.stands_fast)
+            for name in self.env.scenario.faction_names
+        ]
         self._centurions = [
-            agent
+            (agent, policies[self.env.units[unit_id].faction_id])
             for agent, unit_id in self.env.agent_to_unit.items()
             if self.env.units[unit_id].echelon == core.Echelon.Century
         ]
@@ -95,8 +99,8 @@ class GameSession:
             self.staff.orders()  # hears the officers' answers; nobody moves yet
             return
         actions = self.staff.orders() | self._enemy.orders()
-        for agent in self._centurions:
-            actions[agent] = self._centurion.act(agent, self._observations[agent])
+        for agent, policy in self._centurions:
+            actions[agent] = policy.act(agent, self._observations[agent])
         self._observations, *_ = self.env.step(actions)
         self.staff.observe_combat()
 

@@ -17,6 +17,9 @@ soldier_class:
   armor_reduction: 0.20
   shield_block: 0.20
   morale_fragility: 0.85
+  charge_distance: 12.0  # after the pilum
+  charge_speed: 3.0
+  charge_impact: 0.25
 
 formation:
   century_ranks: 8

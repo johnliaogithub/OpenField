@@ -2,6 +2,8 @@ shader_type spatial;
 // Blood on the ground. INSTANCE_CUSTOM: when it was spilt, seed, how much.
 render_mode cull_disabled, shadows_disabled, depth_draw_never;
 
+#include "mist.gdshaderinc"
+
 uniform float now;
 varying float seed;
 varying float spread;
@@ -28,4 +30,5 @@ void fragment() {
 	ALPHA = wet * 0.9;
 	ROUGHNESS = 0.22;
 	SPECULAR = 0.55;
+	MIST;
 }

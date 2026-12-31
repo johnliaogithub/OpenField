@@ -82,7 +82,8 @@ AttackOutcome resolveAttack(const Soldier& attacker, const SoldierClass& attacke
   if (!outcome.hit) return outcome;
 
   const float baseDamage = isMissile ? attackerClass.missileDamage : attackerClass.meleeDamage;
-  outcome.damage = baseDamage * rng.uniform(0.7f, 1.3f) * (1.0f - defenderClass.armorReduction);
+  const float impact = !isMissile && attacker.momentum > 0.0f ? 1.0f + attackerClass.chargeImpact : 1.0f;
+  outcome.damage = baseDamage * impact * rng.uniform(0.7f, 1.3f) * (1.0f - defenderClass.armorReduction);
   return outcome;
 }
 

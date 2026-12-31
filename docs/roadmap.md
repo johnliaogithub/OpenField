@@ -10,6 +10,8 @@ described in `docs/command.md`.
 
 - **Tougher enemy.** Going straight ahead wins 63% of battles; the aim is about a
   third. `dig_in` and `reserve` are the weakest plans (`docs/decisions.md`, 12).
+- **Tougher warband against a patient player.** Keeping one wing back beats it 15
+  times in 18 (`docs/decisions.md`, 14).
 - **Play again** from the end screen, without restarting the program.
 - **Check the retreat fix with the hosted model**: `eval_officers.py --provider
   groq --cases retreat`. So far only the small local model has been tested.

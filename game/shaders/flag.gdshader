@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode cull_disabled;
 
+#include "mist.gdshaderinc"
+
 uniform vec3 tint : source_color;
 
 void vertex() {
@@ -15,4 +17,5 @@ void fragment() {
 	ALBEDO = mix(tint, vec3(0.85, 0.62, 0.22), border);
 	EMISSION = ALBEDO * 0.25;
 	ROUGHNESS = 0.9;
+	MIST;
 }

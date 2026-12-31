@@ -3,6 +3,7 @@ extends SceneTree
 
 
 func _initialize() -> void:
+	root.unfocusable = true  # someone may be typing in another window
 	var options := {}
 	for word in OS.get_cmdline_user_args():
 		var parts := word.trim_prefix("--").split("=")

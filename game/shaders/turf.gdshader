@@ -3,6 +3,8 @@ shader_type spatial;
 // edge as the camera passes it, so a few thousand cover the whole field.
 render_mode cull_disabled, shadows_disabled, skip_vertex_transform;
 
+#include "mist.gdshaderinc"
+
 uniform sampler2D lie : repeat_disable, filter_linear;  // height, how grassy
 uniform vec2 lie_from;
 uniform float lie_size;
@@ -35,4 +37,5 @@ void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
+	MIST;
 }

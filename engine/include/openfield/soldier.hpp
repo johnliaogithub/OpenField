@@ -41,6 +41,16 @@ struct SoldierClass {
   // how a faction's discipline profile (e.g. drilled legionary vs warband
   // skirmisher) differs without any per-faction branching in the engine.
   float moraleFragility = 1.0f;
+
+  // The last stretch of an attack is run, and the first blow after it hits
+  // harder. A distance of 0 means this class never charges.
+  float chargeDistance = 0.0f;  // between the two front ranks, meters
+  float chargeSpeed = 3.0f;     // m/s
+  float chargeImpact = 0.0f;    // extra damage of that first blow: 0.5 = half as much again
+
+  // How far a man leaves the ranks for an enemy when attacking, whatever his
+  // order's aggression. 0 = he keeps formation (see kStepInReach).
+  float looseReach = 0.0f;
 };
 
 struct Soldier {
@@ -90,6 +100,17 @@ struct Soldier {
   // Seconds left of fighting on because there was no way out, however low his
   // morale. See World::findWayOut.
   float corneredTime = 0.0f;
+
+  // Seconds left of standing to get his breath after he stopped running away,
+  // and whether he's still on his way back to the ranks after that.
+  float rallyTime = 0.0f;
+  bool returning = false;
+
+  // Seconds left in which his first blow still carries the weight of a charge.
+  float momentum = 0.0f;
+
+  // For a class with looseReach: the enemy he has left the ranks for.
+  SoldierId quarry = kInvalidSoldier;
 };
 
 }  // namespace openfield

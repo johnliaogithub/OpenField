@@ -27,9 +27,8 @@ formationSpeedMultiplier`. A fresh Roman legionary in Column tops out at
 step); a fresh Warband skirmisher, `1.6 * 1.15` &asymp; 1.84 m/s. Testudo is
 deliberately slow (Roman: `1.4 * 0.45` &asymp; 0.63 m/s). `Routing` (fleeing)
 and pursuit movement (see below) don't get the formation multiplier at all
-(chaotic, not a formal march) -- just `baseSpeed * fatiguePenalty *
-terrain * crowdDragMultiplier`, so a fleeing soldier's top speed equals its
-ordinary Line marching speed, before any crowd drag.
+(chaotic, not a formal march) -- they run instead (see "Flight and
+pursuit are run").
 
 Terrain always multiplies into soldier speed via `TerrainGrid::at(pos)
 .moveCostMultiplier`, even though v1's only terrain is flat (`1.0` everywhere)
@@ -80,6 +79,9 @@ compact while the rear thinned out behind it. `Routing` and pursuit movement
 still count every nearby body, including same-Century ones -- those aren't
 moving in coordinated lockstep with you, so they're a real obstacle.
 
+**Flight and pursuit are run** at `kFleeMultiplier` (2.1) times walking speed: 2.9 m/s
+for Romans, 3.4 for the warband. Tiredness slows the pursuer but not the man fleeing.
+
 **Pursuit.** A soldier in `Melee` whose target has started `Routing` isn't in
 a stable mutual lock anymore, so `stepMovement` lets it advance toward the
 target's current position (subject to the same crowd drag) instead of
@@ -119,6 +121,16 @@ damage = base_weapon_damage * uniform(0.7, 1.3) * (1 - defender.armor_reduction)
   an enemy within `5 m x aggression` (3 m at the usual 0.6) if his nerve holds,
   no comrade is in between, and nobody stands within 0.9 m of the spot he'd
   fight from. At aggression 0 he never does: that's how a unit holds its ground.
+- **Charging.** When an attacking Century's front is within `charge_distance` of
+  the enemy's (Rome 12 m, warband 25 m), all of it runs at `charge_speed` (3.0 and
+  3.4 m/s) until 3 s after it should have hit. Each man's first blow within 1.5 s of
+  running does `charge_impact` more damage (+25%, +75%). Running tires like fighting.
+  The next charge needs the enemy 15 m beyond charge distance again. Units that hold
+  don't charge.
+- **Fighting loose.** A class with `loose_reach` (warband 12 m) leaves its ranks for
+  any enemy that near with a clear path and room to fight, looked up every 0.8 s
+  among the 8 nearest. The share of warriors within 12 m of an enemy who are actually
+  fighting rose from 16% to about 25%; Romans in ranks stay near 14%.
 - **Waiting ranks** stop at 1.05x their rank spacing behind the men ahead. When
   they bunched closer, attackers got more local support than a standing line and
   landed twice the hits.
@@ -170,6 +182,10 @@ fatigue), not a value any commander sets -- see `docs/architecture.md`.
 | `kRallyMoraleThreshold` | 0.30 | Above this while Routing (and the Century isn't Broken): returns to `Forming`. Deliberately above the rout line to avoid flip-flopping right at the threshold. |
 | `kBrokenRoutingFraction` | 0.5 | Fraction of a Century's living soldiers currently Routing before the Century itself becomes `UnitState::Broken`. |
 | `kBrokenMoralePenaltyPerSecond` | 0.10 | Extra morale drain applied to a Broken Century's remaining non-routing soldiers each tick, so the rest tend to follow. |
+
+**Rallying.** A man who stops running stands for 8 s (`kRallySeconds`) facing what he
+ran from, then jogs back at 1.7 times his walk, slowing over the last 15 m. An enemy
+within reach ends the rest at once.
 
 Notes on the mechanism, not just the numbers:
 
@@ -327,9 +343,12 @@ see `docs/architecture.md`. The two v1 profiles:
 | | Roman Legion | Tribal Warband |
 |---|---|---|
 | `has_missile` | true (pilum) | false |
-| `shield_block` | 0.20 | 0.05 |
+| `shield_block` | 0.20 | 0.15 |
 | `armor_reduction` | 0.20 | 0.05 |
-| `morale_fragility` | 0.85 (steadier) | 1.35 (breaks faster) |
+| `morale_fragility` | 0.85 (steadier) | 1.05 (breaks a little sooner) |
+| `skill` | 0.05 | 0.03 |
+| charge | 12 m, +25% | 25 m, +75% |
+| `loose_reach` | 0 (keeps ranks) | 12 m |
 | policy `loyalty` | 0.85 | 0.5 |
 | policy `aggression` | 0.6 | 0.85 |
 

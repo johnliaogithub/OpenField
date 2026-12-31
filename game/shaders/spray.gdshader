@@ -3,6 +3,8 @@ shader_type spatial;
 // UV its corner, UV2 and COLOR its luck. INSTANCE_CUSTOM: start, force.
 render_mode cull_disabled, shadows_disabled, skip_vertex_transform;
 
+#include "mist.gdshaderinc"
+
 uniform float now;
 const float LIFE = 0.75;
 varying float mist;
@@ -35,4 +37,5 @@ void fragment() {
 	ALBEDO = vec3(0.33, 0.010, 0.008);
 	ALPHA = mist > 0.5 ? round * 0.32 * fade : round;
 	ROUGHNESS = 0.4;
+	MIST;
 }

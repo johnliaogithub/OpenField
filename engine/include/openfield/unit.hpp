@@ -47,6 +47,11 @@ struct Unit {
   // currentOrder by World::propagateOrders(). This is the only order field
   // movement/combat ever reads.
   UnitOrder currentOrder;
+
+  // Centuries only: seconds of charging left. `charged` until the enemy is far
+  // enough away again for another run-up. See World::stepCharges.
+  float chargeTime = 0.0f;
+  bool charged = false;
 };
 
 struct Faction {

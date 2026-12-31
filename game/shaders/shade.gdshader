@@ -3,6 +3,8 @@ shader_type spatial;
 // the same numbers (see soldier.gdshader), so it costs no extra data.
 render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never, skip_vertex_transform, fog_disabled;
 
+#include "mist.gdshaderinc"
+
 uniform sampler2D lie : repeat_disable, filter_linear;  // height of the ground
 uniform vec2 lie_from;
 uniform float lie_size;
@@ -33,5 +35,5 @@ void vertex() {
 
 void fragment() {
 	ALBEDO = vec3(0.012, 0.010, 0.008);
-	ALPHA = dark * (1.0 - smoothstep(0.35, 1.0, length(corner)));
+	ALPHA = dark * (1.0 - smoothstep(0.35, 1.0, length(corner))) * (1.0 - MIST_HERE);
 }

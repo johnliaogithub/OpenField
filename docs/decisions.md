@@ -224,3 +224,28 @@ give the enemy away, and the same rule can later limit the officers.
 
 **Left out for now.** Officers' own limited sight, and any danger to you. Sight is
 a plain circle: hills, trees and men don't block it.
+
+## 14. The warband charges and fights man by man; Romans keep their ranks
+
+**Choice.** Tribesmen run in from 25 m, hit harder on arrival and leave their ranks
+for any enemy they can reach. Told to hold, they still rush whoever comes near.
+Romans throw, run the last 12 m, then fight in ranks. All of it is faction data.
+
+**Instead of** both sides walking up and keeping formation, with only their numbers
+different.
+
+**Why.** The two armies should feel different to fight. It's a simplification: Roman
+writers also describe Germans in dense wedges and shield walls.
+
+**How it measures up.** 18 battles each, keyword officers. Before, the warband lost
+all 54. Its shield, nerve and skill were raised as well, or it would still lose.
+
+| You | won | your dead | their dead |
+|---|---|---|---|
+| Everyone attacks (before: 18, 69, 179) | 7 | 284 | 260 |
+| Marcus and Titus attack, Gaius waits (before: 18, 92, 172) | 15 | 274 | 272 |
+
+Keeping a wing back is still too strong. These include men running at a real run
+when they flee (2.9 m/s and up, not a walk), which lets more of them get away and
+rally: of about 170 who fled in a battle, 138 rallied against Romans and 63 against
+the warband. Men whose Century is broken never do.

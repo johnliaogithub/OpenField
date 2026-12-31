@@ -163,7 +163,11 @@ PYBIND11_MODULE(_openfield_core, m) {
       .def_readwrite("skill", &SoldierClass::skill)
       .def_readwrite("armor_reduction", &SoldierClass::armorReduction)
       .def_readwrite("shield_block", &SoldierClass::shieldBlock)
-      .def_readwrite("morale_fragility", &SoldierClass::moraleFragility);
+      .def_readwrite("morale_fragility", &SoldierClass::moraleFragility)
+      .def_readwrite("charge_distance", &SoldierClass::chargeDistance)
+      .def_readwrite("charge_speed", &SoldierClass::chargeSpeed)
+      .def_readwrite("charge_impact", &SoldierClass::chargeImpact)
+      .def_readwrite("loose_reach", &SoldierClass::looseReach);
 
   py::class_<CombatEvent>(m, "CombatEvent")
       .def_readonly("attacker", &CombatEvent::attacker)
@@ -203,7 +207,7 @@ PYBIND11_MODULE(_openfield_core, m) {
       .def("soldier_table",
            [](const World& world) {
              const auto& soldiers = world.soldiers();
-             py::array_t<float> table({static_cast<py::ssize_t>(soldiers.size()), static_cast<py::ssize_t>(7)});
+             py::array_t<float> table({static_cast<py::ssize_t>(soldiers.size()), static_cast<py::ssize_t>(8)});
              auto rows = table.mutable_unchecked<2>();
              for (py::ssize_t i = 0; i < rows.shape(0); ++i) {
                const Soldier& soldier = soldiers[static_cast<size_t>(i)];
@@ -214,6 +218,7 @@ PYBIND11_MODULE(_openfield_core, m) {
                rows(i, 4) = soldier.fatigue;
                rows(i, 5) = static_cast<float>(soldier.parentUnit);
                rows(i, 6) = soldier.facing;
+               rows(i, 7) = soldier.rallyTime > 0.0f ? 1.0f : 0.0f;
              }
              return table;
            })

@@ -29,7 +29,8 @@ STAND_FAST = np.zeros(1, dtype=np.float32)  # aggression: nobody leaves the rank
 
 
 class LineCenturionPolicy:
-    def __init__(self) -> None:
+    def __init__(self, stands_fast: bool = True) -> None:
+        self.stands_fast = stands_fast  # False: rushes whoever comes near his post
         self._turned: dict[str, float] = {}  # who has turned at his post, and which way
         self._round: dict[str, float] = {}  # who is going round, and by which side (+-1)
 
@@ -53,7 +54,8 @@ class LineCenturionPolicy:
         self._round.pop(agent, None)
 
         if (
-            order_type == core.OrderType.MoveTo
+            self.stands_fast
+            and order_type == core.OrderType.MoveTo
             and enemy is not None
             and enemy_distance <= (CALM_M if agent in self._turned else FIGHT_M)
             and np.linalg.norm(me["position"] - post) <= AT_POST_M

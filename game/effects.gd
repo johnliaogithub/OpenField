@@ -10,7 +10,10 @@ const MOST_STAINS := 6000
 const MOST_STUCK := 1500
 const DROPS := 26  # in one spray
 const ARROWS := {"attack": Color(0.95, 0.22, 0.12), "retreat": Color(0.92, 0.92, 0.86)}
+const TOO_NEAR := 5.0  # metres: a messenger beside the General would fill the view
 const MOVING := Color(1.0, 0.80, 0.28)
+
+var show_arrows := true
 
 var _field: Field
 var _army: Army
@@ -24,9 +27,10 @@ var _wet: Array[ShaderMaterial] = []  # paints that need to know the time
 var _clock := 0.0
 var _arrows: Array[MeshInstance3D] = []
 var _standards: Array[Node3D] = []
-var _runners := {}  # wing + direction -> Node3D
+var _runners := {}  # wing + direction -> Horse
+var _routes := {}  # the same -> [where he was, where he's going, metres a second]
 var _colors := {}
-var _home := Vector3.ZERO
+var _horses := 0  # so their coats take turns
 
 
 func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) -> void:
@@ -38,8 +42,7 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 	shaft.bottom_radius = 0.02
 	shaft.height = 2.0
 	shaft.radial_segments = 5
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.22, 0.15, 0.09)
+	var wood := _wood(Color(0.22, 0.15, 0.09))
 	_javelins = _many(shaft, wood, MOST, false)
 	_stuck = _many(shaft, wood, MOST_STUCK, false)
 	_sprays = _many(_drops(), _wet_paint(preload("res://shaders/spray.gdshader")), MOST_SPRAYS, true)
@@ -58,14 +61,20 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 	for i in 3:
 		_standards.append(_standard(Army.TEAM[1], 7.5))
 	var own := _standard(Army.TEAM[0], 11.0)
-	_home = field.at(welcome.headquarters[0], welcome.headquarters[1])
-	own.position = _home
+	own.position = field.at(welcome.headquarters[0] - 3.0, welcome.headquarters[1] + 5.0)  # clear of the General
 
 
 func _wet_paint(shader: Shader) -> ShaderMaterial:
 	var paint := ShaderMaterial.new()
 	paint.shader = shader
 	_wet.append(paint)
+	return paint
+
+
+func _wood(color: Color) -> ShaderMaterial:
+	var paint := ShaderMaterial.new()
+	paint.shader = preload("res://shaders/plain.gdshader")
+	paint.set_shader_parameter("tint", color)
 	return paint
 
 
@@ -118,10 +127,8 @@ func _standard(color: Color, tall: float) -> Node3D:
 	stick.top_radius = 0.04
 	stick.bottom_radius = 0.05
 	stick.height = tall
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.72, 0.55, 0.25)
 	pole.mesh = stick
-	pole.material_override = wood
+	pole.material_override = _wood(Color(0.72, 0.55, 0.25))
 	pole.position.y = tall / 2
 	whole.add_child(pole)
 	var cloth := MeshInstance3D.new()
@@ -149,6 +156,7 @@ func step(message: Dictionary, seconds_shown: float) -> void:
 				_flying.append([int(event[0]), int(event[1]), -delay])
 		elif int(event[2]) == 1 or randf() < SHOWN_HITS:
 			_wound(int(event[0]), int(event[1]), int(event[2]) == 1, delay)
+	_send_runners(message.riders, seconds_shown)
 	for i in message.posts.size():
 		_draw_arrow(_arrows[i], message.posts[i])
 
@@ -176,19 +184,21 @@ func _stain(spot: Vector3, size: float, start: float, slow: float) -> void:
 	_put(_stains, Transform3D(turned, spot), Color(start, randf(), slow))
 
 
-func show_at(message: Dictionary, now: float, delta: float, eye: Vector3) -> void:
+func show_at(message: Dictionary, delta: float, eye: Vector3) -> void:
 	_clock += delta
 	for paint in _wet:
 		paint.set_shader_parameter("now", _clock)
 	_show_flying(delta)
 	var units: Array = message.posts + message.enemies
-	for i in units.size():
-		_standards[i].visible = units[i].men > 0
+	for i in _standards.size():
+		_standards[i].visible = i < units.size() and units[i].men > 0 and units[i].get("seen", true)
+		if not _standards[i].visible:
+			continue
 		# Glide: the middle of a fighting unit can jump as men fall.
 		var spot := _field.at(units[i].x, units[i].y)
 		var far := _standards[i].position.distance_to(spot) > 40.0
 		_standards[i].position = spot if far else _standards[i].position.lerp(spot, minf(1.0, delta * 4))
-	_show_runners(message, now)
+	_show_runners(delta, eye)
 
 
 func _show_flying(delta: float) -> void:
@@ -219,7 +229,7 @@ func _show_flying(delta: float) -> void:
 ## A dashed ribbon over the ground to wherever this wing has been told to go.
 func _draw_arrow(arrow: MeshInstance3D, post: Dictionary) -> void:
 	arrow.visible = false
-	if post.target == null or post.men == 0:
+	if not show_arrows or post.target == null or post.men == 0:
 		return
 	var start := Vector2(post.x, post.y)
 	var end := Vector2(post.target[0], post.target[1])
@@ -248,35 +258,48 @@ func _draw_arrow(arrow: MeshInstance3D, post: Dictionary) -> void:
 	arrow.material_override.set_shader_parameter("tint", ARROWS.get(post.action, MOVING))
 
 
-func _show_runners(message: Dictionary, now: float) -> void:
+## A new second of battle: where each messenger rides next.
+func _send_runners(riders: Array, seconds_shown: float) -> void:
 	var seen := {}
-	for rider: Dictionary in message.riders:
+	for rider: Dictionary in riders:
 		var key: String = "%s %s %s" % [rider.wing, rider.outbound, rider.left]
 		seen[key] = true
+		var spot := Vector2(rider.x, rider.y)
 		if not _runners.has(key):
 			_runners[key] = _runner(_colors[rider.wing])
-		var runner: Node3D = _runners[key]
-		var wing: int = _colors.keys().find(rider.wing)
-		var there := _standards[wing].position
-		var start := _home if rider.outbound else there
-		var end := there if rider.outbound else _home
-		var share := clampf((now - rider.left) / maxf(rider.arrives - rider.left, 0.01), 0, 1)
-		var spot := start.lerp(end, share)
-		runner.position = _field.at(-spot.z, -spot.x)
-		var ahead := end - start
-		runner.rotation.y = atan2(ahead.x, ahead.z)
+			_routes[key] = [spot, spot, 0.0]
+			_runners[key].stand(_field, spot, 0.0 if rider.outbound else PI)
+		var from: Vector2 = _routes[key][1]
+		if from.distance_to(spot) > 80.0:  # he has only just come back into sight
+			from = spot
+		_routes[key] = [from, spot, from.distance_to(spot) / seconds_shown]
 	for key: String in _runners.keys():
 		if not seen.has(key):
 			_runners[key].queue_free()
 			_runners.erase(key)
+			_routes.erase(key)
 
 
-func _runner(color: Color) -> Node3D:
-	var whole := Node3D.new()
-	whole.add_child(_army.lone_runner())
+func _show_runners(delta: float, eye: Vector3) -> void:
+	for key: String in _runners:
+		var horse: Horse = _runners[key]
+		var route: Array = _routes[key]
+		var way: Vector2 = route[1] - route[0]
+		var heading := horse.rotation.y - PI
+		if way.length() > 0.3:
+			heading = lerp_angle(heading, way.angle(), minf(1.0, delta * 6.0))
+		horse.stand(_field, route[0].lerp(route[1], _army.share_of_step()), heading)
+		horse.show_at(route[2], delta, eye)
+		horse.visible = horse.position.distance_to(eye) > TOO_NEAR
+
+
+func _runner(color: Color) -> Horse:
+	_horses += 1
+	var horse := Horse.new(_horses, color.darkened(0.55))
+	horse.carry(Army.wears([SoldierModel.Part.HELMET]))
+	add_child(horse)
 	var flag := _standard(color, 4.6)
-	flag.reparent(whole, false)
-	flag.position = Vector3(0, 0.6, -0.3)
-	flag.scale = Vector3.ONE * 0.6
-	add_child(whole)
-	return whole
+	flag.reparent(horse, false)
+	flag.position = Vector3(-0.30, 1.25, -0.25)
+	flag.scale = Vector3.ONE * 0.55
+	return horse

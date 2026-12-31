@@ -13,6 +13,21 @@ window/size/viewport_width=1440
 window/size/viewport_height=860
 window/stretch/aspect="expand"
 
+[shader_globals]
+
+mist_box={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+mist_reach={
+"type": "vec2",
+"value": Vector2(5000, 6000)
+}
+mist_color={
+"type": "vec3",
+"value": Vector3(0.296, 0.285, 0.243)
+}
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

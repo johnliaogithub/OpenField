@@ -81,6 +81,7 @@ class World {
   void propagateOrders(const std::vector<bool>& explicitlyAddressed);
   void stepCombat(float dt);
   void stepMorale(float dt);
+  void stepCharges(float dt);
   void stepMovement(float dt);
   void stepFatigue(float dt);
   void stepSeparation();
@@ -102,6 +103,8 @@ class World {
   bool hasRoomToFight(const Soldier& soldier, const Soldier& enemy) const;
   // The nearest enemy an attacking man should leave his place to fight, if any.
   SoldierId enemyToStepUpTo(const Soldier& soldier) const;
+  // The same for a class with looseReach, which looks much further.
+  SoldierId looseQuarry(const Soldier& soldier) const;
   bool mustWaitBehindComrade(const Soldier& soldier, Vec2 moveDirection) const;
   void turnToward(Soldier& soldier, float facing, float dt) const;
   Vec2 detourAroundFriends(const Soldier& soldier, Vec2 moveDirection) const;

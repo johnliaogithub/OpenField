@@ -1,8 +1,13 @@
-legionary.res is built by tools/bake_soldier.gd from:
+legionary.res, viking.res and horse.res are built by tools/bake_soldier.gd,
+bake_viking.gd and bake_horse.gd from:
 
 "Roman Legionary" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"North Viking" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Bay Horse" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
 https://creativecommons.org/licenses/by/4.0/
-Changed: simplified, recoloured, given a drawn sword, and moved to new animations.
+Changed: all three simplified and recoloured. The legionary has a drawn sword,
+crests, a cloak and new animations; the viking has a spear and new animations;
+the horse has a saddle, bridle and reins.
 This credit must stay with the game wherever it's shared.
 
 Universal Animation Library 1 and 2 by Quaternius (https://quaternius.com), CC0

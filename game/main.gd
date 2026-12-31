@@ -20,6 +20,8 @@ var view := HOME.duplicate()  # where the camera is heading; it glides there
 var steps: Array[Dictionary] = []  # received, not shown yet
 var shown := {}  # the step being drawn
 var share := 1.0
+var home := HOME.duplicate()
+var ride: FirstPerson  # only if the player commands from his horse
 
 var quality := 0  # an index into QUALITIES
 
@@ -28,6 +30,8 @@ var _places := []
 var _officers := []
 var _step_seconds := 1.0
 var _over := false
+var _world := Environment.new()
+var _sun := DirectionalLight3D.new()
 
 
 func _ready() -> void:
@@ -51,7 +55,7 @@ func _ready() -> void:
 
 
 func _light() -> void:
-	var sun := DirectionalLight3D.new()
+	var sun := _sun
 	sun.rotation = Vector3(-0.72, 0.75, 0)
 	sun.light_color = Color(1.0, 0.90, 0.76)
 	sun.light_energy = 1.5
@@ -63,7 +67,7 @@ func _light() -> void:
 	paint.sky_top_color = Color(0.34, 0.38, 0.43)
 	paint.sky_horizon_color = Color(0.60, 0.59, 0.55)
 	paint.ground_horizon_color = Color(0.60, 0.59, 0.55)
-	var world := Environment.new()
+	var world := _world
 	world.background_mode = Environment.BG_SKY
 	world.sky = Sky.new()
 	world.sky.sky_material = paint
@@ -72,9 +76,6 @@ func _light() -> void:
 	world.ambient_light_energy = 0.75
 	world.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	world.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	world.fog_enabled = true
-	world.fog_light_color = Color(0.58, 0.57, 0.53)
-	world.fog_density = 0.0009
 	var holder := WorldEnvironment.new()
 	holder.environment = world
 	add_child(holder)
@@ -93,11 +94,17 @@ func _build(welcome: Dictionary) -> void:
 	for part: Node in [field, army, effects, hud]:
 		add_child(part)
 	field.build(welcome, quality)
-	army.build(welcome.sides, field, quality)
+	army.build(welcome, field, quality)
 	effects.build(field, army, welcome, by_wing)
 	hud.build(welcome, by_any)
 	hud.order_given.connect(func(text: String) -> void: link.send({"order": text}))
 	hud.officer_clicked.connect(_look_at_officer)
+	if welcome.get("first_person", false):
+		_world.sky = Mist.sky()
+		_sun.light_energy = 1.1  # it only just gets through
+		ride = FirstPerson.new()
+		add_child(ride)
+		ride.build(self, welcome)
 
 
 func _process(delta: float) -> void:
@@ -121,10 +128,11 @@ func _process(delta: float) -> void:
 		return
 	_play(delta)
 	_move_camera(delta)
+	if ride:
+		ride.show_at(delta)
 	army.show_at(share, delta, camera.position)
 	field.show_at(camera)
-	var now: float = shown.time - (1.0 - share) * _step_seconds
-	effects.show_at(shown, now, delta, camera.position)
+	effects.show_at(shown, delta, camera.position)
 	_show_tags()
 
 
@@ -143,6 +151,8 @@ func _play(delta: float) -> void:
 		field.trample(table)
 		effects.step(shown, _step_seconds / shown.speed)
 		hud.step(shown)
+		if ride:
+			ride.step(shown, table)
 		if shown.result != null and not _over:
 			_finish()
 	share = minf(share, 1.0)
@@ -179,6 +189,8 @@ func _move_camera(delta: float) -> void:
 
 
 func _look_at_officer(index: int) -> void:
+	if ride and ride.mode != FirstPerson.PLANNING:
+		return
 	var post: Dictionary = shown.posts[index]
 	view.focus = Vector3(-post.y, 0, -post.x)
 	view.far = 48.0
@@ -186,6 +198,8 @@ func _look_at_officer(index: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if ride and ride.take_mouse(event):
+		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			view.far = maxf(FAR_RANGE.x, view.far * 0.88)
@@ -205,11 +219,14 @@ func _input(event: InputEvent) -> void:
 	# Before the order box sees them: it always has the keyboard.
 	if not (event is InputEventKey and event.pressed):
 		return
+	if ride and ride.take_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	match event.keycode:
 		KEY_ESCAPE:
 			get_tree().quit()
 		KEY_HOME:
-			view = HOME.duplicate()
+			view = home.duplicate()
 			view.turn = roundf(_seen.turn / TAU) * TAU
 		KEY_PAGEUP, KEY_PAGEDOWN:
 			if shown:
@@ -228,11 +245,18 @@ func _show_tags() -> void:
 	var tags: Array[Dictionary] = []
 	for i in shown.posts.size():
 		var post: Dictionary = shown.posts[i]
-		if post.men > 0:
-			_tag(tags, post.x, post.y, 9.0, _officers[i].name, OFFICER_COLORS[i].lightened(0.25), post.men / post.total)
+		if post.men > 0 and (not ride or ride.names(post)):
+			# From the saddle he judges their strength by eye.
+			var strength: float = -1.0 if ride and ride.mode != FirstPerson.PLANNING else post.men / post.total
+			_tag(tags, post.x, post.y, 9.0, _officers[i].name, OFFICER_COLORS[i].lightened(0.25), strength)
 	for enemy: Dictionary in shown.enemies:
 		if enemy.men > 0:
 			_tag(tags, enemy.x, enemy.y, 9.0, "", Color("5b8ee0"), enemy.men / enemy.total)
+	if ride:
+		if ride.mode != FirstPerson.PLANNING:
+			hud.show_tags(tags)
+			return
+		_tag(tags, ride.general.spot.x, ride.general.spot.y, 5.0, "You", Color.WHITE, -1.0)
 	for place: Dictionary in _places:
 		_tag(tags, place.x, place.y, 0.5, String(place.name).capitalize(), Color.WHITE, -1.0)
 	hud.show_tags(tags)

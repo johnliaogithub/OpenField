@@ -6,17 +6,31 @@ shader_type spatial;
 //   row 1: where he's going,       which way he'll face
 //   row 2: his clip's first row in `poses`, its length (negative: play once),
 //          the frame he was on at the step, frames per second
-// INSTANCE_CUSTOM: luck, blood on him, size, and the row of the pose to blend
-// from plus one (0: his clip hasn't changed this step).
+// INSTANCE_CUSTOM: luck, blood on him, his kind, and the row of the pose to
+// blend from plus one (0: his clip hasn't changed this step). Kind's lowest seven
+// bits say which optional parts he wears (SoldierModel.Part), the next two which
+// of the four shields his Century carries.
+// CUSTOM1: part / 16, stuff / 16, and a place on a round shield. On cloth the
+// third is 1 for crests and cloaks, which are always the first colour.
 render_mode cull_disabled, skip_vertex_transform;
+
+#include "mist.gdshaderinc"
 
 uniform sampler2D poses : filter_nearest, repeat_disable;
 uniform sampler2D skin : source_color, filter_linear;
-uniform vec3 team : source_color;
+// Four of each, chosen by luck or by Century.
+uniform vec3 cloths[4] : source_color;
+uniform vec3 boards[4] : source_color;
+uniform vec3 trims[4] : source_color;  // what's painted on the shields
+uniform vec3 hairs[4] : source_color;
+uniform bool tribal;  // round painted shields, trousers, mail that's in the picture
 uniform float share;  // how far between the two steps
 uniform float elapsed;  // seconds since the step arrived
-uniform vec2 lone_clip;  // set for a single man with an ordinary transform
-varying vec2 look;  // share of team colour, shine
+uniform vec3 lone_clip;  // for one man with an ordinary transform: row, length, frame
+uniform float lone_kind;
+varying vec2 look;  // share of dye, shine
+varying float kind;
+varying vec3 tag;  // stuff, and the place on a round shield
 varying float luck;
 varying float blood;
 varying vec3 rest;
@@ -38,8 +52,8 @@ void vertex() {
 	vec4 now = mix(rows[0], rows[1], share);
 	vec4 clip = rows[2];
 	bool lone = lone_clip.y > 0.0;
-	if (lone) clip = vec4(lone_clip, 0.0, 0.0);
-	float frame = lone ? TIME * 45.0 : clip.z + elapsed * clip.w;
+	if (lone) clip = vec4(lone_clip.xy, 0.0, 0.0);
+	float frame = lone ? lone_clip.z : clip.z + elapsed * clip.w;
 	float count = abs(clip.y);
 	frame = clip.y < 0.0 ? min(frame, count - 1.01) : mod(frame, count);
 	int first = int(frame);
@@ -61,20 +75,26 @@ void vertex() {
 	}
 	float c = cos(now.w), s = sin(now.w);
 	mat3 turn = mat3(vec3(c, 0.0, -s), vec3(0.0, 1.0, 0.0), vec3(s, 0.0, c));
-	float size = INSTANCE_CUSTOM.z;
+	kind = lone ? lone_kind : INSTANCE_CUSTOM.z;
+	float size = 1.0 + (fract(INSTANCE_CUSTOM.x * 41.7) - 0.5) * (tribal ? 0.14 : 0.10);
 	if (lone) {
 		now = MODEL_MATRIX[3];
 		turn = mat3(MODEL_MATRIX);
 		size = 1.0;
 	}
 	vec3 world = now.xyz + turn * (bones * vec4(VERTEX, 1.0)).xyz * size;
+	int part = int(CUSTOM1.x * 16.0 + 0.5);
+	if (part > 0 && ((int(kind + 0.5) >> (part - 1)) & 1) == 0) world = now.xyz;  // he hasn't got one
+	tag = vec3(CUSTOM1.y * 16.0, CUSTOM1.zw);
 	rest = VERTEX;
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
 	NORMAL = normalize(mat3(VIEW_MATRIX) * turn * mat3(bones) * NORMAL);
 	look = UV2;
-	luck = lone ? 0.5 : INSTANCE_CUSTOM.x;
+	luck = lone ? 0.37 : INSTANCE_CUSTOM.x;
 	blood = lone ? 0.0 : INSTANCE_CUSTOM.y;
 }
+
+const int CLOTH = 1, BOARD = 2, BOARD_BACK = 3, SKIN = 4, HAIR = 5, ARMOUR = 6, METAL = 7, LEGS = 8;
 
 float hash(vec3 p) {
 	return fract(sin(dot(p, vec3(12.99, 78.23, 37.72))) * 43758.5);
@@ -91,19 +111,55 @@ float noise(vec3 p) {
 
 void fragment() {
 	vec3 own = texture(skin, UV).rgb;
-	bool shield = look.x > 0.9 && look.x < 0.98;
-	if (shield && !FRONT_FACING) {  // seen from behind: bare wood
+	int stuff = int(tag.x + 0.5);
+	// Independent choices from one number.
+	int pick_a = int(fract(luck * 7.31) * 4.0);
+	int pick_b = int(fract(luck * 23.7) * 4.0);
+	float chance = fract(luck * 61.3);
+	int century = int(kind + 0.5) >> 7;
+	bool back = stuff == BOARD_BACK;
+	if (stuff == BOARD && !FRONT_FACING) {  // seen from behind: bare wood
 		own = vec3(0.16, 0.09, 0.045);
+		back = true;
 	} else if (!FRONT_FACING) {  // simplifying turned some triangles over
 		NORMAL = -NORMAL;  // undoes Godot's own flip
 	}
-	// Only the red dye changes with the side; painted yellow stays yellow.
-	float dyed = look.x * smoothstep(0.35, 0.7, 1.0 - own.g / max(own.r, 0.001));
-	vec3 color = mix(own, team * (0.35 + 2.2 * own.r), dyed);
-	// Plate armour: worn steel in overlapping bands.
-	float trunk = step(0.95, look.y) * step(0.9, rest.y) * step(rest.y, 1.42);
-	color *= mix(1.0, 0.42 + 0.58 * smoothstep(0.0, 0.35, fract(rest.y * 17.0)), trunk);
-	color *= mix(1.0, 0.5, look.y) * (0.72 + 0.4 * luck);
+	vec3 color = own;
+	float redness = smoothstep(0.35, 0.7, 1.0 - own.g / max(own.r, 0.001));
+	if (stuff == CLOTH) {  // only the dye changes, not the hem's yellow or the mail
+		vec3 dye = cloths[tag.y > 0.5 ? 0 : pick_a] * (tribal ? 0.5 + 1.6 * own.r : 0.35 + 2.2 * own.r);
+		color = mix(own, dye, look.x * redness);
+		if (tribal) color *= mix(0.55, 1.0, redness);  // dull iron rings
+	} else if (stuff == BOARD && !back) {
+		if (tribal) {
+			vec2 at = tag.yz - 0.5;
+			float turn = atan(at.y, at.x) + luck * 6.28;
+			float pattern = pick_b == 0 ? 0.0 : pick_b == 1 ? step(0.0, sin(turn * 2.0))
+				: pick_b == 2 ? step(0.0, sin(turn)) : step(0.35, length(at));
+			color = mix(boards[pick_a], trims[pick_b], pattern) * (0.8 + 0.8 * dot(own, vec3(0.33)));
+			color = mix(color, own, 0.2 + 0.6 * smoothstep(0.66, 0.74, noise(vec3(at * 9.0, luck * 40.0))));  // worn to the wood
+		} else {
+			vec3 field = boards[century % 4] * (0.35 + 2.2 * own.r);
+			color = mix(trims[century % 4] * (0.3 + 0.9 * own.r), field, redness);
+			color *= 0.75 + 0.35 * chance;
+		}
+	} else if (stuff == SKIN) {
+		color *= mix(vec3(0.80, 0.74, 0.70), vec3(1.12, 1.05, 1.02), fract(luck * 13.7));
+	} else if (stuff == HAIR) {
+		color = hairs[pick_b] * (0.5 + 0.7 * smoothstep(0.0, tribal ? 0.5 : 0.1, dot(own, vec3(0.33))));
+	} else if (stuff == LEGS) {
+		color *= mix(vec3(1.0), cloths[pick_b] * 9.0, 0.5) * 0.8;
+	} else if (stuff == ARMOUR && rest.y > 0.9 && rest.y < 1.42) {
+		if (chance < 0.35) {  // a shirt of mail
+			vec2 ring = fract(vec2(rest.x + rest.z, rest.y) * 60.0 + vec2(0.0, 0.5 * step(0.5, fract((rest.x + rest.z) * 30.0)))) - 0.5;
+			color *= vec3(0.40, 0.39, 0.37) * (0.55 + 1.3 * smoothstep(0.5, 0.2, abs(length(ring) - 0.3) * 4.0));
+		} else {  // plates: worn steel in overlapping bands
+			color *= 0.42 + 0.58 * smoothstep(0.0, 0.35, fract(rest.y * 17.0));
+		}
+	} else if (stuff == METAL && !tribal) {
+		color = mix(color, color * vec3(1.15, 0.80, 0.42), step(0.7, chance));  // some helmets are bronze
+	}
+	color *= mix(1.0, tribal ? 0.8 : 0.5, look.y) * (0.72 + 0.4 * luck);
 	float grime = noise(rest * 9.0 + luck * 50.0);
 	float mud = smoothstep(0.75, 0.0, rest.y) * 0.75 + 0.25 * grime;
 	color = mix(color, vec3(0.085, 0.060, 0.036), clamp(mud * (0.45 + 0.6 * grime), 0.0, 0.85));
@@ -113,4 +169,5 @@ void fragment() {
 	ALBEDO = color;
 	ROUGHNESS = mix(mix(0.9, 0.38, look.y), 0.5, wet);
 	SPECULAR = mix(mix(0.15, 0.8, look.y * (1.0 - 0.5 * grime)), 0.3, wet);
+	MIST;
 }

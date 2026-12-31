@@ -39,6 +39,7 @@ PLANNING_STEP_S = 0.5  # real seconds between steps before the battle
 # The window draws a second or two behind, so men are sent this far beyond sight.
 # Its mist hides them until then.
 MARGIN_M = 25.0
+RALLYING = 7  # has stopped running away and is getting his breath back
 UNSEEN = 6  # a soldier's "state" when the General can't see him
 
 
@@ -144,6 +145,8 @@ class LiveServer:
         return {
             "type": "welcome",
             "sides": self._sides.tolist(),
+            "centuries": self.session.env.soldier_table[:, 5].astype(int).tolist(),
+            "factions": list(self.session.env.scenario.faction_names),
             "places": [{"name": p.name, "x": p.x, "y": p.y} for p in field.places],
             "river": field.river,
             "headquarters": field.headquarters,
@@ -161,6 +164,7 @@ class LiveServer:
     def step_message(self) -> dict:
         session, staff = self.session, self.session.staff
         columns = session.env.soldier_table[:, [0, 1, 2, 6]]  # x, y, state, facing
+        columns[session.env.soldier_table[:, 7] > 0, 2] = RALLYING
         events, riders = session.env.last_step_events, staff.riders
         posts = [self._post(post) for post in staff.posts]
         enemies = [self._strength(staff.strength(unit_id)) for unit_id in staff.enemy_ids.values()]

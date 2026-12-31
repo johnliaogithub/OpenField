@@ -4,6 +4,7 @@ extends CanvasLayer
 
 signal order_given(text: String)
 signal officer_clicked(index: int)
+signal begin_pressed
 
 const WIDTH := 400
 const INK := Color("3a2e20")
@@ -15,6 +16,8 @@ const RED := Color("b02622")
 const BLUE := Color("2c589c")
 
 var typed: LineEdit
+var begin := Button.new()
+var ending := CenterContainer.new()
 var _colors := {}
 var _serif := SystemFont.new()
 var _clock := Label.new()
@@ -27,6 +30,8 @@ var _scroll := ScrollContainer.new()
 var _following := true
 var _messages := VBoxContainer.new()
 var _tags := Control.new()
+var _hints: Array[Label] = []
+var _notice := Label.new()
 var _tag_list: Array[Dictionary] = []
 
 
@@ -86,9 +91,65 @@ func build(welcome: Dictionary, colors: Dictionary) -> void:
 	typed.keep_editing_on_text_submit = true
 	typed.text_submitted.connect(_on_submitted)
 	column.add_child(typed)
-	column.add_child(_label("Drag: move   Right-drag: turn   Wheel: zoom", 12, FAINT))
-	column.add_child(_label("PgUp/PgDn: speed   Home: reset view   Esc: quit", 12, FAINT))
+	for i in 2:
+		_hints.append(_label("", 12, FAINT))
+		column.add_child(_hints[i])
+	show_hints(["Drag: move   Right-drag: turn   Wheel: zoom", "PgUp/PgDn: speed   Home: reset view   Esc: quit"])
 	typed.grab_focus()
+	_build_begin()
+
+
+## The button that ends the planning, and a line of advice in the same place.
+func _build_begin() -> void:
+	var holder := VBoxContainer.new()
+	holder.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	holder.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	holder.offset_right = -WIDTH
+	holder.offset_bottom = -34
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(holder)
+	begin.text = "Begin the battle"
+	begin.visible = false
+	begin.focus_mode = Control.FOCUS_NONE  # the order box keeps the keyboard
+	begin.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	begin.add_theme_font_override("font", _serif)
+	begin.add_theme_font_size_override("font_size", 28)
+	for state: String in ["normal", "hover", "pressed"]:
+		var look := _box(CARD if state == "hover" else PARCHMENT, GOLD, 8, 14)
+		look.set_border_width_all(3)
+		look.content_margin_left = 34
+		look.content_margin_right = 34
+		begin.add_theme_stylebox_override(state, look)
+	for state: String in ["font_color", "font_hover_color", "font_pressed_color"]:
+		begin.add_theme_color_override(state, RED if state == "font_hover_color" else INK)
+	begin.pressed.connect(func() -> void: begin_pressed.emit())
+	holder.add_child(begin)
+	_style(_notice, 20, CARD)
+	_notice.add_theme_constant_override("outline_size", 8)
+	_notice.add_theme_color_override("font_outline_color", Color(0.1, 0.08, 0.05, 0.8))
+	_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_notice)
+
+
+func show_hints(lines: Array) -> void:
+	for i in _hints.size():
+		_hints[i].text = lines[i]
+
+
+func show_notice(text: String) -> void:
+	_notice.text = text
+	_notice.visible = text != ""
+
+
+## Whether the order box has the keyboard, or at least can be clicked.
+func let_write(now: bool, on_click: bool) -> void:
+	typed.focus_mode = Control.FOCUS_ALL if now else Control.FOCUS_CLICK if on_click else Control.FOCUS_NONE
+	if now:
+		typed.grab_focus()
+		typed.edit()
+	else:
+		typed.release_focus()
 
 
 func _on_submitted(text: String) -> void:
@@ -218,21 +279,38 @@ func step(message: Dictionary) -> void:
 	var seconds := int(message.time)
 	_clock.text = "%d:%02d" % [seconds / 60, seconds % 60]
 	_pace.text = "speed %sx" % String.num(message.speed, 1).trim_suffix(".0")
+	var foes: Variant = message.fighting[1]  # null while he can only guess
+	_balance.visible = foes != null
+	_theirs.text = "" if foes == null else "%d Enemy" % foes
 	_mine.text = "You %d" % message.fighting[0]
-	_theirs.text = "%d Enemy" % message.fighting[1]
-	_balance.value = message.fighting[0] / maxf(1, message.fighting[0] + message.fighting[1])
+	if foes == null:
+		_mine.text += " men, by the last reports"
+	else:
+		_balance.value = message.fighting[0] / maxf(1, message.fighting[0] + foes)
+	if message.get("planning", false):
+		_pace.text = "before the battle"
 	for i in _cards.size():
 		var post: Dictionary = message.posts[i]
 		var card := _cards[i]
 		card.doing.text = post.doing + ("..." if post.doing == "Deciding" else "")
 		card.men.text = "%d men" % post.men
 		card.card.modulate.a = 1.0
+		if not post.get("seen", true):
+			card.men.text += ", " + _age(post.get("reported_at"), message.time)
+			card.card.modulate.a = 0.8
 		if post.men == 0:
 			card.doing.text = "His men are gone"
 			card.card.modulate.a = 0.55
 		_meter(card.strength, post.men / maxf(1, post.total))
 		_meter(card.spirits, post.spirits if post.men else 0.0)
 	add_lines(message.log)
+
+
+func _age(then: Variant, now: float) -> String:
+	if then == null:
+		return "no report yet"
+	var seconds := int(maxf(0.0, now - then))
+	return "%d s ago" % seconds if seconds < 100 else "%d min ago" % roundi(seconds / 60.0)
 
 
 func _meter(bar: ProgressBar, value: float) -> void:
@@ -312,7 +390,7 @@ func _draw_tags() -> void:
 
 
 func show_ending(title: String, detail: String) -> void:
-	var holder := CenterContainer.new()
+	var holder := ending
 	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
 	holder.offset_right = -WIDTH
 	holder.offset_bottom = -260
