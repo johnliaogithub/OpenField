@@ -4,16 +4,40 @@
 
 The goal: a game where you command by writing, and AI officers down the chain
 interpret, improvise and sometimes disobey. The first playable version is
-described in `docs/command.md`. Ideas for after it:
+described in `docs/command.md`.
+
+### Left for the MVP
+
+- **Tougher enemy.** Going straight ahead wins 63% of battles; the aim is about a
+  third. `dig_in` and `reserve` are the weakest plans (`docs/decisions.md`, 12).
+- **Play again** from the end screen, without restarting the program.
+- **Check the retreat fix with the hosted model**: `eval_officers.py --provider
+  groq --cases retreat`. So far only the small local model has been tested.
+- **Flanking into a neighbour.** "Hit their centre from the right" sends an officer
+  to where their right wing may be standing. He isn't told the spot is taken.
+
+### After the MVP
 
 - **Fog of war, a core part of the game, not an extra.** You and each officer
   see only what's nearby, plus what riders report. This is what makes reserves worth keeping, and what lets an
   officer know better than you. `CommandStaff.situation()` is where to filter;
   the map needs the same filter. Officers should then be asked again whenever
   an enemy *first comes into sight*.
+- **Show officers the situation better** (shelved 2026-12-31). They get a distance and one of eight
+  directions to each unit, and nothing about how units stand to each other. First
+  step: a test set of position questions, then compare richer text with a map
+  picture on it. A picture
+  costs about 5 cents a battle with qwen3.8-27b, against 1 cent for text.
 - **Scouts as real units**, with fog of war. You send them out, they can be seen,
   chased and killed, and what they report is late and may be wrong. The enemy's
   secret plan (`openfield/command/enemy.py`) is what they'd be finding out.
+- **Cavalry**, after the MVP. A fourth officer with about 60 riders a side, ordered
+  in writing like the rest. Rules first, as a marker on the 2D map; horses in 3D
+  only if it's fun. Needs: armies of mixed soldier types and more than three wings
+  (`wing_units` insists on three), impact from speed and weakness once stopped,
+  horses that take up more room and turn slowly, a steady front that can stop a
+  charge, enemy plans that use and expect it, and a free horse model with
+  matching animations. Pairs well with fog of war: riders are natural scouts.
 - **Acting without permission.** Riders already take time. With limited
   vision, officers will have to change the plan before you can answer, and
   will sometimes be wrong.
@@ -51,7 +75,8 @@ described in `docs/command.md`. Ideas for after it:
 - **Bigger armies.** Set with `--soldiers`. Drawing work on the processor is
   small, but the battle itself takes about 23 ms per simulated second for 960
   men fighting, 100 ms for 2,400 and 200 ms for 4,800 (worst 370), all on one
-  core. At 4x speed the limit is 250 ms. Next: find the slow part of
+  core. At 4x speed the limit is 250 ms. Played in 3D
+  at `--soldiers 400` (4,800 men) on 2026-12-30 and it felt fine. Next: find the slow part of
   `World::step` and spread it over several cores.
 - **Better use of interruptions.** Officers sometimes set a pointless alarm (a
   timer that changes nothing) or act before the one they were waiting for. Seen
