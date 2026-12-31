@@ -34,7 +34,9 @@ def main() -> None:
     parser.add_argument(
         "--enemy-plan", choices=tuple(PLANS), help="choose his plan instead of being surprised"
     )
-    parser.add_argument("--speed", type=float, default=4.0, help="sim seconds per real second")
+    parser.add_argument(
+        "--speed", type=float, help="sim seconds per real second (4, or 2 in first person)"
+    )
     parser.add_argument("--enemy", default="roman_legion", help="a config/factions/*.yaml name")
     parser.add_argument("--record", type=Path, help="append every decision to this .jsonl file")
     parser.add_argument("--view", choices=("2d", "3d"), default="2d", help="flat map or 3D")
@@ -42,7 +44,13 @@ def main() -> None:
         "--quality", choices=("low", "medium", "high"), default="low", help="3D only"
     )
     parser.add_argument("--soldiers", type=int, default=80, help="men per Century (6 per side)")
+    parser.add_argument(
+        "--first-person", action="store_true", help="ride the field yourself, in the mist (3D only)"
+    )
     args = parser.parse_args()
+    if args.first_person and args.view != "3d":
+        parser.error("--first-person needs --view 3d")
+    speed = args.speed or (2.0 if args.first_person else 4.0)
 
     try:
         backend = connect(args.provider, args.model, args.url)
@@ -56,18 +64,19 @@ def main() -> None:
         enemy_faction=args.enemy,
         soldiers_per_century=args.soldiers,
         record_to=args.record,
+        planning=args.first_person,
     )
     if args.view == "3d":
         from openfield.rendering import live_server
 
         try:
-            live_server.play(session, args.speed, args.quality)
+            live_server.play(session, speed, args.quality, args.first_person)
         except live_server.CannotShow3D as problem:
             sys.exit(str(problem))
     else:
         from openfield.rendering.command_viewer import CommandViewer
 
-        CommandViewer(session, speed=args.speed).run()
+        CommandViewer(session, speed=speed).run()
     session.staff.finish()
     if session.result:
         print(f"{session.result}. The enemy's plan: {session.enemy_setup.title}. Seed {seed}.")

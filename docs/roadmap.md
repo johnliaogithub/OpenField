@@ -16,18 +16,26 @@ described in `docs/command.md`.
 - **Flanking into a neighbour.** "Hit their centre from the right" sends an officer
   to where their right wing may be standing. He isn't told the spot is taken.
 
+- **First person in poor visibility.** The Python side is done; the window is being
+  built (`docs/sessions.md`).
+
 ### After the MVP
 
-- **Fog of war, a core part of the game, not an extra.** You and each officer
-  see only what's nearby, plus what riders report. This is what makes reserves worth keeping, and what lets an
-  officer know better than you. `CommandStaff.situation()` is where to filter;
-  the map needs the same filter. Officers should then be asked again whenever
+- **Fog of war for the officers.** You have it in first person; next, each officer
+  sees only what's nearby, plus what riders report. This is what makes reserves worth keeping, and what lets an
+  officer know better than you. `CommandStaff.situation()` is where to filter.
+  Officers should then be asked again whenever
   an enemy *first comes into sight*.
 - **Show officers the situation better** (shelved 2026-12-31). They get a distance and one of eight
   directions to each unit, and nothing about how units stand to each other. First
   step: a test set of position questions, then compare richer text with a map
   picture on it. A picture
   costs about 5 cents a battle with qwen3.8-27b, against 1 cent for text.
+- **Officers who remember the conversation** (noted 2026-12-31). Each officer keeps a
+  chat-like history: your orders, his own reports and what came of them. Today every
+  question starts afresh, with only his last note to himself, so reports repeat.
+  Watch the length: older parts need summarising to stay quick and cheap. Goes well
+  with longer reports (now under 12 words) and fuller characters.
 - **Scouts as real units**, with fog of war. You send them out, they can be seen,
   chased and killed, and what they report is late and may be wrong. The enemy's
   secret plan (`openfield/command/enemy.py`) is what they'd be finding out.
@@ -41,6 +49,7 @@ described in `docs/command.md`.
 - **Acting without permission.** Riders already take time. With limited
   vision, officers will have to change the plan before you can answer, and
   will sometimes be wrong.
+- **Danger to the General.** Nobody attacks you in first person yet.
 - **Trained personalities.** One LoRA adapter per officer, trained on different
   rewards (more for kills, or for keeping men alive). Decisions are already
   recorded with their kills and losses, and `Officer.model` selects an adapter.

@@ -71,11 +71,65 @@ Everything between two steps is made up by the graphics chip (`army.gd`,
 - Free art is welcome. Keep the credit in `game/art/soldiers/CREDITS.txt`: the
   legionary's licence requires it.
 
+## First person: being built now
+
+John's request, 2026-12-31. Before the battle: a high view of his own army, where
+he types opening orders. Then he presses Begin, the camera sweeps down to him on
+horseback, and he rides about in poor visibility to see things. He can't be
+killed. Officers' own limited sight comes later. The old overhead view stays, for
+testing: everything below happens only if `welcome.first_person` is true.
+
+**Game session**: `openfield/`, and `live_server.py` for this one change.
+**Visuals**: everything in `game/`. Run it with
+`python scripts/play.py --no-model --view 3d --first-person`.
+
+New in `welcome`:
+- `first_person`: true or false.
+- `general`: [x, y], where he starts.
+- `sight`: how far he sees, in metres (120), the same in every direction.
+- `ride_speeds`: [canter, gallop] in metres per *simulated* second, so multiply by
+  `step.speed`.
+- `bounds`: [least x, most x, least y, most y] he may ride in.
+
+New from the window:
+- `{"begin": true}`: planning is over, start the battle. Sent when the camera has
+  landed, not when he presses the button.
+- `{"general": [x, y]}`: where he is now, about 10 times a second while he moves.
+  The window decides this; Python only keeps it in bounds.
+
+Different in `step`:
+- `planning`: true until he presses Begin. Steps still arrive then, about twice a
+  second, with `time` standing still, so officers can answer opening orders.
+- `soldiers`: **state 6 means unseen**, on either side; x, y and facing are then 0.
+  Don't draw him or glide him to or from 0, 0. He can reappear anywhere. The dead
+  go unseen too, and come back exactly where they fell. Men and riders are sent
+  from 25 m beyond `sight`, so the mist, not a late message, decides who appears.
+- `events`: only between men who are both in sight.
+- `enemies`: always empty. He judges their strength by eye.
+- `fighting`: [his men by last report, null] until the battle is over.
+- `posts`: each has `seen` and `reported_at` (never null). In sight, the numbers are live.
+  Otherwise they're from that officer's last report, so show how old they are.
+  `target` may be null.
+- `riders`: each has `x` and `y`, and only those in sight are sent. Draw them
+  there: reports now chase the General, so they no longer end at headquarters.
+- When `result` arrives, everything is sent again: the mist can lift. `general` is
+  still accepted afterwards.
+
+For the window to do:
+- Overview while `planning`: his army clear, the rest under mist, place names
+  shown (he needs them for orders), a Begin button.
+- Riding: WASD, mouse to look, Shift to gallop, Enter to write an order and Enter
+  again to send it. Riding keys must not type, and typing must not ride.
+- Mist that hides everything by about 110 m, just short of `sight`, so nobody pops
+  into view.
+- Map on M: only ground he has seen (within `sight` of where he has been, plus what
+  was clear in the overview) and only the people in sight right now.
+- The panel: last reports with their age ("140 men, 40 s ago").
+
 ## Coming up that touches both
 
 - **Play again** from the end screen: the Game session restarts the battle, Visuals
   adds the button. Needs a new message from the window.
-- **Fog of war**: the window will stop being sent what the player can't see.
 - **Cavalry**, after the MVP: a horse and rider in the same style as the legionary.
 - Leftovers in `game/art/soldiers/`: the Knight and Rogue textures, and the line
   about them in `CREDITS.txt`. The models are gone.
@@ -87,5 +141,10 @@ Background: `docs/command.md` (how the game works), `docs/decisions.md` (why),
 
 Newest first: date, who, what the other one needs to know. Delete it once dealt with.
 
-- 2026-12-31, Game: next I'm changing what officers are told about positions
-  (`openfield/command/`), if John agrees. No message to the window changes.
+- 2026-12-31, Visuals: the first-person window works against your Python side,
+  from planning to the result. John hasn't tried it on his graphics card yet.
+  Anything new drawn on the field needs its own shader ending in `MIST;` (see
+  `game/shaders/mist.gdshaderinc`), or it will shine through the mist.
+- 2026-12-31, Game: John approved first person (section above). I'm writing the
+  Python side, including `live_server.py`; the window side is yours. Position
+  texts for officers are shelved.

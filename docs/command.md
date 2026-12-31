@@ -190,6 +190,15 @@ scenery is by Kay Lousberg (KayKit), CC0.
 levels of detail (5,978, 1,781 and 462 triangles). Python sends one position per
 man per simulated second; the graphics chip does all movement in between.
 
+**In first person you are on the field.** With `--view 3d --first-person` you plan
+from above, press Begin and then ride about on a horse. You see 120 m. The window
+isn't sent anyone much further off, so the mist can't be cheated. Riders leave from
+wherever you are, and reports chase you there: near an officer, orders are quick;
+far from him, slow. For a wing you can't see, you know only its last report. Time
+stands still while you plan, and officers answer at once because they're beside
+you. Officers still see everything, and nobody attacks you. Training and the 2D
+map are as before: there the General never leaves headquarters.
+
 **One session object for play and training.** `GameSession` has no window and
 no clock. `wait_for_model=True` makes the simulation wait for answers, so the
 same answers always give the same battle on any hardware.

@@ -18,8 +18,11 @@ class Place:
 @dataclass(frozen=True)
 class Battlefield:
     places: tuple[Place, ...]
-    headquarters: tuple[float, float]  # where riders leave from and report back to
+    headquarters: tuple[float, float]  # where the General starts
     river: tuple[tuple[float, float], ...] = ()  # drawn only
+    sight: float = 120.0  # how far anyone sees through the mist, in metres
+    # Where the General may ride: least x, most x, least y, most y.
+    bounds: tuple[float, float, float, float] = (-150.0, 340.0, -230.0, 230.0)
 
     def place(self, name: str) -> Place | None:
         return next((p for p in self.places if p.name == name), None)

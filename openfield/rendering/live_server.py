@@ -4,13 +4,17 @@ Python owns the battle; the window only draws what it's sent and sends back
 typed orders. Messages are one JSON object per line over a local connection.
 
 to the window:   welcome (once), step (every simulated second), log (at once)
-from the window: {"order": "..."} or {"speed": 4}
+from the window: {"order": "..."}, {"speed": 4}, {"general": [x, y]}, {"begin": true}
+
+In first person the window is only sent what the General can see or has been
+told; docs/sessions.md lists every field.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import select
 import shutil
@@ -21,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+from openfield.command.officer import is_at_enemy
 from openfield.game import ENEMY, PLAYER, GameSession
 
 PROJECT = Path(__file__).resolve().parents[2] / "game"
@@ -29,11 +34,24 @@ QUALITIES = ("low", "medium", "high")
 SPEED_RANGE = (0.5, 16.0)
 MAX_ORDER_CHARS = 200
 CONNECT_S = 60.0
+RIDE_SPEEDS = (6.0, 12.0)  # the General's canter and gallop, m per simulated second
+PLANNING_STEP_S = 0.5  # real seconds between steps before the battle
+# The window draws a second or two behind, so men are sent this far beyond sight.
+# Its mist hides them until then.
+MARGIN_M = 25.0
+UNSEEN = 6  # a soldier's "state" when the General can't see him
 
 
 class LiveServer:
-    def __init__(self, session: GameSession, speed: float = 4.0) -> None:
+    def __init__(
+        self, session: GameSession, speed: float = 4.0, first_person: bool = False
+    ) -> None:
         self.session = session
+        self.first_person = first_person
+        env = session.env
+        self._sides = np.array([u.faction_id for u in env.units])[
+            env.soldier_table[:, 5].astype(int)
+        ]
         self.speed = speed
         self._listener = socket.create_server(("127.0.0.1", 0))  # this computer only
         self.port: int = self._listener.getsockname()[1]
@@ -85,6 +103,8 @@ class LiveServer:
                 due = max(due + self._step_time(), time.monotonic())
 
     def _step_time(self) -> float:
+        if self.session.staff.planning:
+            return PLANNING_STEP_S
         return self.session.seconds_per_step / self.speed
 
     # -- messages ------------------------------------------------------------
@@ -109,19 +129,29 @@ class LiveServer:
         if "speed" in message:
             low, high = SPEED_RANGE
             self.speed = max(low, min(high, float(message["speed"])))
+        if "general" in message:
+            x, y = map(float, message["general"])
+            if math.isfinite(x) and math.isfinite(y):
+                self.session.staff.ride_to(x, y)
+        if message.get("begin"):
+            self.session.begin()
         text = str(message.get("order", "")).strip()[:MAX_ORDER_CHARS]
         if text and self.session.result is None:
             self.session.staff.send_order(text)
 
     def welcome(self) -> dict:
-        env, field = self.session.env, self.session.battlefield
-        sides = np.array([u.faction_id for u in env.units])[env.soldier_table[:, 5].astype(int)]
+        field = self.session.battlefield
         return {
             "type": "welcome",
-            "sides": sides.tolist(),
+            "sides": self._sides.tolist(),
             "places": [{"name": p.name, "x": p.x, "y": p.y} for p in field.places],
             "river": field.river,
             "headquarters": field.headquarters,
+            "first_person": self.first_person,
+            "general": self.session.staff.general,
+            "sight": field.sight,
+            "ride_speeds": RIDE_SPEEDS,
+            "bounds": field.bounds,
             "seconds_per_step": self.session.seconds_per_step,
             "officers": [
                 {"name": p.officer.name, "wing": p.officer.wing} for p in self.session.staff.posts
@@ -131,51 +161,90 @@ class LiveServer:
     def step_message(self) -> dict:
         session, staff = self.session, self.session.staff
         columns = session.env.soldier_table[:, [0, 1, 2, 6]]  # x, y, state, facing
+        events, riders = session.env.last_step_events, staff.riders
+        posts = [self._post(post) for post in staff.posts]
+        enemies = [self._strength(staff.strength(unit_id)) for unit_id in staff.enemy_ids.values()]
+        fighting = [session.fighting(PLAYER), session.fighting(ENEMY)]
+        if self.first_person and session.result is None:  # the mist lifts at the end
+            seen = self._seen(columns)
+            columns = np.where(seen[:, None], columns, (0.0, 0.0, UNSEEN, 0.0))
+            events = [e for e in events if seen[e.attacker] and seen[e.defender]]
+            riders = [r for r in riders if staff.in_sight(r.position, MARGIN_M)]
+            posts = [self._known_post(post) for post in staff.posts]
+            enemies = []
+            fighting = [sum(post["men"] for post in posts), None]
         return {
             "type": "step",
             "time": staff.now,
             "speed": self.speed,
+            "planning": staff.planning,
             "soldiers": base64.b64encode(columns.astype("<f4").tobytes()).decode(),
             "events": [
                 # [who, whom, 0 blow / 1 killing blow / 2 javelin]
                 [e.attacker, e.defender, 2 if e.was_pilum else 1 if e.was_kill else 0]
-                for e in session.env.last_step_events
+                for e in events
             ],
-            "posts": [self._post(post) for post in staff.posts],
-            "enemies": [self._strength(unit_id) for unit_id in staff.enemy_ids.values()],
+            "posts": posts,
+            "enemies": enemies,
             "riders": [
                 {
                     "wing": r.wing,
                     "outbound": r.outbound,
                     "left": r.left_at,
                     "arrives": r.arrives_at,
+                    "x": r.position[0],
+                    "y": r.position[1],
                 }
-                for r in staff.riders
+                for r in riders
             ],
             "log": self._new_log(),
-            "fighting": [session.fighting(PLAYER), session.fighting(ENEMY)],
+            "fighting": fighting,
             "result": session.result,
             "enemy_plan": session.enemy_setup.title if session.result else "",
         }
 
-    def _strength(self, unit_id: int) -> dict:
-        stats = self.session.env.unit_stats(unit_id)
-        x, y = self.session.env.fighting_position(unit_id)
-        return {
-            "x": x,
-            "y": y,
-            "men": stats.alive - stats.routing,
-            "total": stats.total,
-            "spirits": stats.morale_sum / max(1, stats.alive),
+    def _seen(self, columns: np.ndarray) -> np.ndarray:
+        """Which soldiers the General can see. Before the battle he also has his
+        whole army in front of him."""
+        staff = self.session.staff
+        away = np.hypot(columns[:, 0] - staff.general[0], columns[:, 1] - staff.general[1])
+        seen = away <= self.session.battlefield.sight + MARGIN_M
+        return seen | (self._sides == PLAYER) if staff.planning else seen
+
+    def _known_post(self, post) -> dict:
+        """What the General knows of a wing: live in sight, else its last report."""
+        staff = self.session.staff
+        report = staff.known(post)
+        seen = report.time == staff.now
+        target = report.target
+        if seen and target and is_at_enemy(post.decision.place) and not staff.in_sight(target):
+            target = None  # it would give away an enemy only the officer can see
+        return self._strength(report.force) | {
+            "doing": staff.last_doing(post),
+            "action": report.action,
+            "target": target,
+            "seen": seen,
+            "reported_at": report.time,
         }
 
     def _post(self, post) -> dict:
         staff = self.session.staff
-        target = staff.standing_at(post)
-        return self._strength(post.unit_id) | {
+        return self._strength(staff.strength(post.unit_id)) | {
             "doing": staff.doing(post),
             "action": post.decision.action,
-            "target": target,
+            "target": staff.standing_at(post),
+            "seen": True,
+            "reported_at": staff.now,
+        }
+
+    @staticmethod
+    def _strength(force) -> dict:
+        return {
+            "x": force.x,
+            "y": force.y,
+            "men": force.men,
+            "total": force.total,
+            "spirits": force.morale,
         }
 
     def _new_log(self) -> list[dict]:
@@ -272,10 +341,12 @@ def _last_change(project: Path) -> float:
     return max(f.stat().st_mtime for f in files)
 
 
-def play(session: GameSession, speed: float, quality: str = "low") -> None:
+def play(
+    session: GameSession, speed: float, quality: str = "low", first_person: bool = False
+) -> None:
     """Open the 3D window and run the battle until it's closed."""
     godot, project = prepare()
-    server = LiveServer(session, speed)
+    server = LiveServer(session, speed, first_person)
     options = [f"--port={server.port}", f"--quality={quality}"]
     window = subprocess.Popen([godot, "--path", project, "--", *options], cwd=PROJECT)
     try:

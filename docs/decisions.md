@@ -209,3 +209,18 @@ difference of one or two. Three unfinished battles count as not won.
 
 **Left out for now.** A scout's hint about the plan at the start. Scouts will be
 real units once there is fog of war, not a line of text.
+
+## 13. The General is on the field and sees 120 m
+
+**Choice.** You ride the field in first person, in mist. Python leaves out what you
+can't see before anything reaches the window. Riders start from you and find you.
+
+**Instead of** a camera over the whole field, or sending everything and letting
+the window hide it.
+
+**Why.** Where you stand becomes a decision: near one officer you see and command
+him well, and the others less. Filtering in Python means no drawing mistake can
+give the enemy away, and the same rule can later limit the officers.
+
+**Left out for now.** Officers' own limited sight, and any danger to you. Sight is
+a plain circle: hills, trees and men don't block it.

@@ -33,8 +33,11 @@ class GameSession:
         wait_for_model: bool = False,
         record_to: Path | None = None,
         enemy: EnemySetup | None = None,
+        planning: bool = False,
     ) -> None:
-        """`enemy` is his plan and starting line; by default the seed picks both."""
+        """`enemy` is his plan and starting line; by default the seed picks both.
+        With `planning`, time stands still until begin(), while officers answer
+        the opening orders."""
         self.enemy_setup = enemy or EnemySetup.pick(seed)
         self.env = OpenFieldParallelEnv(
             ScenarioSpec(
@@ -58,6 +61,7 @@ class GameSession:
             faction=PLAYER,
             wait_for_model=wait_for_model,
             record_to=record_to,
+            planning=planning,
         )
         self._enemy = ScriptedEnemy(self.env, self.enemy_setup)
         self._centurion = LineCenturionPolicy()
@@ -79,9 +83,16 @@ class GameSession:
         stats = self.env.unit_stats(self._legions[faction])
         return stats.alive - stats.routing
 
+    def begin(self) -> None:
+        """Planning is over."""
+        self.staff.planning = False
+
     def advance(self) -> None:
         """One simulated second. Does nothing once the battle is over."""
         if self.result is not None:
+            return
+        if self.staff.planning:
+            self.staff.orders()  # hears the officers' answers; nobody moves yet
             return
         actions = self.staff.orders() | self._enemy.orders()
         for agent in self._centurions:

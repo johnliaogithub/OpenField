@@ -65,16 +65,32 @@ FIGHTING_SHARE = 0.05  # of a wing's men in melee, for friends to call it fighti
 LOSS_STEPS = (0.75, 0.5, 0.3)  # fractions of starting strength worth a rethink
 
 
+@dataclass(frozen=True)
+class Report:
+    """What the General knows of a wing: how it stood at `time`."""
+
+    time: float
+    force: Force
+    doing: str
+    action: str
+    target: tuple[float, float] | None
+
+
 @dataclass
 class Rider:
-    """`wing` is who the rider is going to, or coming from."""
+    """`wing` is who the rider is going to, or coming from. One with a report
+    follows the General wherever he has ridden, so `arrives_at` can change."""
 
     wing: str
     text: str
     left_at: float
     arrives_at: float
     outbound: bool
+    start: tuple[float, float]
+    position: tuple[float, float]
     action: str = ""  # with a report: the decision it describes
+    news: Report | None = None  # with a report: how the wing stood when he left
+    moved_at: float = 0.0
 
 
 @dataclass
@@ -108,6 +124,7 @@ class _Post:
     kills: int = 0
     losses: int = 0
     open_record: dict[str, Any] | None = None
+    last_report: Report | None = None
 
 
 @dataclass(frozen=True)
@@ -150,7 +167,10 @@ class CommandStaff:
         faction: int = 0,
         wait_for_model: bool = False,
         record_to: Path | None = None,
+        planning: bool = False,
     ) -> None:
+        """While `planning`, the officers stand beside the General: orders and
+        answers need no rider."""
         self.env = env
         self.battlefield = battlefield
         self.backend = backend
@@ -164,15 +184,43 @@ class CommandStaff:
             for o in officers
             for i in [_cohort_index(env, faction, self.own_ids[o.wing])]
         ]
+        self.planning = planning
+        self.general = battlefield.headquarters
         self.riders: list[Rider] = []
         self.log: list[LogLine] = []
         self._sequence = 0
+        for post in self.posts:
+            post.last_report = self._report_on(post)
 
     @property
     def now(self) -> float:
         return self.env.world.tick * self.env.dt
 
     # -- the player's side ---------------------------------------------------
+
+    def ride_to(self, x: float, y: float) -> None:
+        """The General is here now. Riders leave from him and look for him."""
+        least_x, most_x, least_y, most_y = self.battlefield.bounds
+        self.general = (min(max(x, least_x), most_x), min(max(y, least_y), most_y))
+
+    def in_sight(self, position: tuple[float, float], margin: float = 0.0) -> bool:
+        """Can the General see this spot, or could he from `margin` metres nearer?"""
+        return distance(self.general, position) <= self.battlefield.sight + margin
+
+    def known(self, post: _Post) -> Report:
+        """What the General knows of a wing: what he sees, or was last told."""
+        if self.planning or self.in_sight(self.env.fighting_position(post.unit_id)):
+            post.last_report = self._report_on(post)
+        return post.last_report
+
+    def _report_on(self, post: _Post) -> Report:
+        return Report(
+            self.now,
+            self._force("", post.unit_id),
+            self._busy_with(post),
+            post.decision.action,
+            self.standing_at(post),
+        )
 
     def send_order(self, text: str) -> None:
         self.log.append(LogLine(self.now, "You", text))
@@ -186,7 +234,17 @@ class CommandStaff:
                 )
                 continue
             arrives = self.now + self._ride_time(post)
-            self.riders.append(Rider(post.officer.wing, text, self.now, arrives, outbound=True))
+            self.riders.append(
+                Rider(
+                    post.officer.wing,
+                    text,
+                    self.now,
+                    arrives,
+                    outbound=True,
+                    start=self.general,
+                    position=self.general,
+                )
+            )
             self._think(post, Trigger.ORDER, text, arrives)
 
     # -- once per env step ---------------------------------------------------
@@ -237,6 +295,9 @@ class CommandStaff:
             ),
             enemies=tuple(self._force(f"enemy_{w}", self.enemy_ids[w]) for w in WINGS),
         )
+
+    def strength(self, unit_id: int) -> Force:
+        return self._force("", unit_id)
 
     def _force(
         self,
@@ -397,6 +458,7 @@ class CommandStaff:
         post.target_facing = self._facing_at(post)
         if thought.trigger is Trigger.AWAITED and not changed:
             return  # carrying on as before is nothing to send a rider about
+        here = self.env.fighting_position(post.unit_id)
         self.riders.append(
             Rider(
                 post.officer.wing,
@@ -404,7 +466,11 @@ class CommandStaff:
                 self.now,
                 self.now + self._ride_time(post),
                 outbound=False,
+                start=here,
+                position=here,
                 action=self._in_words(decision),
+                news=self._report_on(post),
+                moved_at=self.now,
             )
         )
 
@@ -424,18 +490,41 @@ class CommandStaff:
                 file.write(json.dumps(record) + "\n")
 
     def _deliver_reports(self) -> None:
+        for rider in self.riders:
+            self._ride(rider)
         arrived = [r for r in self.riders if r.arrives_at <= self.now]
         self.riders = [r for r in self.riders if r.arrives_at > self.now]
         names = {p.officer.wing: p.officer.name for p in self.posts}
         for rider in arrived:
             if not rider.outbound:
                 self.log.append(LogLine(self.now, names[rider.wing], rider.text, rider.action))
+                post = next(p for p in self.posts if p.officer.wing == rider.wing)
+                if rider.news.time >= post.last_report.time:  # he may have seen for himself
+                    post.last_report = rider.news
+
+    def _ride(self, rider: Rider) -> None:
+        """Move a rider up to now. An order's arrival was fixed when it left,
+        because the officer's answer is timed by it; a report chases the General."""
+        if rider.outbound:
+            goal = self.env.fighting_position(self.own_ids[rider.wing])
+            ride = max(rider.arrives_at - rider.left_at, 1e-6)
+            rider.position = _between(rider.start, goal, (self.now - rider.left_at) / ride)
+            return
+        if self.planning:
+            rider.arrives_at = self.now
+            return
+        left = distance(rider.position, self.general)
+        ridden = RIDER_SPEED * (self.now - rider.moved_at)
+        rider.position = _between(rider.position, self.general, ridden / max(left, 1e-6))
+        rider.moved_at = self.now
+        rider.arrives_at = self.now + max(0.0, left - ridden) / RIDER_SPEED
 
     # -- decisions to coordinates --------------------------------------------
 
     def _ride_time(self, post: _Post) -> float:
-        position = self.env.fighting_position(post.unit_id)
-        return distance(self.battlefield.headquarters, position) / RIDER_SPEED
+        if self.planning:
+            return 0.0
+        return distance(self.general, self.env.fighting_position(post.unit_id)) / RIDER_SPEED
 
     def locate(self, place: str) -> tuple[float, float] | None:
         """A named place's position *now*: "enemy_left" keeps moving, which is
@@ -519,13 +608,21 @@ class CommandStaff:
 
     def doing(self, post: _Post) -> str:
         """What an officer is up to, in a few words for the player."""
+        return self._busy_with(post) + self._rider_note(post)
+
+    def _busy_with(self, post: _Post) -> str:
         if any(t.due <= self.now for t in post.thoughts):
             return "Deciding"
         words = post.decision.order.replace("_", " ")
-        words = "Holding" if words == "hold here" else words.capitalize()
-        if any(r.outbound and r.wing == post.officer.wing for r in self.riders):
-            words += ", rider on the way"
-        return words
+        return "Holding" if words == "hold here" else words.capitalize()
+
+    def _rider_note(self, post: _Post) -> str:
+        sent = any(r.outbound and r.wing == post.officer.wing for r in self.riders)
+        return ", rider on the way" if sent else ""
+
+    def last_doing(self, post: _Post) -> str:
+        """As doing(), but only as far as the General knows."""
+        return self.known(post).doing + self._rider_note(post)
 
     def standing_at(self, post: _Post) -> tuple[float, float] | None:
         """The spot his current decision takes him to, for drawing."""
@@ -589,6 +686,11 @@ class CommandStaff:
         else:
             order_type = core.OrderType.MoveTo
         return cohort_action(order_type, target, post.target_facing)
+
+
+def _between(a: tuple[float, float], b: tuple[float, float], share: float) -> tuple[float, float]:
+    share = min(max(share, 0.0), 1.0)
+    return a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share
 
 
 def beside(enemy: tuple[float, float], facing: float, side: str) -> tuple[float, float]:
