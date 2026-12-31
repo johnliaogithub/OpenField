@@ -60,19 +60,41 @@ func build(sides: Array, field: Field, quality: int) -> void:
 		paint.set_shader_parameter("skin", skin)
 		paint.set_shader_parameter("team", TEAM[side])
 		_paints.append(paint)
+		var shade := ShaderMaterial.new()
+		shade.shader = preload("res://shaders/shade.gdshader")
+		shade.render_priority = -1  # under the blood
+		shade.set_shader_parameter("fall_row", float(MODEL.clips.fall[0]))
+		shade.set_shader_parameter("cast", quality == 0)
+		field.show_lie(shade)
+		_paints.append(shade)
 		for level in LEVELS:
 			var group := MultiMesh.new()
 			group.transform_format = MultiMesh.TRANSFORM_3D
 			group.use_custom_data = true
-			group.mesh = MODEL.meshes[level]
+			group.mesh = _with_shade(MODEL.meshes[level], paint, shade)
 			group.instance_count = _sides.count(side)
 			group.visible_instance_count = 0
 			var shown := MultiMeshInstance3D.new()
 			shown.multimesh = group
-			shown.material_override = paint
 			shown.custom_aabb = AABB(Vector3(-900, -20, -900), Vector3(1800, 100, 1800))
 			add_child(shown)
 			_groups.append(group)
+
+
+## The soldier plus a flat square for the dark patch under him.
+func _with_shade(man: ArrayMesh, paint: Material, shade: Material) -> ArrayMesh:
+	var both: ArrayMesh = man.duplicate()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
+		Vector3(-1, 0, -1), Vector3(1, 0, -1), Vector3(1, 0, 1), Vector3(-1, 0, 1)
+	])
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
+	both.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	for i in both.get_surface_count() - 1:
+		both.surface_set_material(i, paint)
+	both.surface_set_material(both.get_surface_count() - 1, shade)
+	return both
 
 
 ## One man sprinting on the spot, unarmed: a messenger. Move his node about.

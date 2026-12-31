@@ -122,6 +122,7 @@ func _process(delta: float) -> void:
 	_play(delta)
 	_move_camera(delta)
 	army.show_at(share, delta, camera.position)
+	field.show_at(camera)
 	var now: float = shown.time - (1.0 - share) * _step_seconds
 	effects.show_at(shown, now, delta, camera.position)
 	_show_tags()
@@ -137,7 +138,9 @@ func _play(delta: float) -> void:
 		share = maxf(0.0, share - 1.0) if shown else 0.0
 		shown = steps.pop_front()
 		army.clock_scale = clampf(sqrt(shown.speed), 0.8, 2.2)
-		army.step(Marshalls.base64_to_raw(shown.soldiers).to_float32_array(), _step_seconds)
+		var table := Marshalls.base64_to_raw(shown.soldiers).to_float32_array()
+		army.step(table, _step_seconds)
+		field.trample(table)
 		effects.step(shown, _step_seconds / shown.speed)
 		hud.step(shown)
 		if shown.result != null and not _over:

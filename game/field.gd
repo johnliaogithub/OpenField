@@ -10,12 +10,25 @@ const HALF := 560.0
 const CELL := 3.5
 const CENTRE := Vector2(90, 0)
 const WATER_LEVEL := -1.1
+## The part of the field feet can wear down, in battle x and y: one dot a metre.
+const WEAR_FROM := Vector2(-150, -200)
+const WEAR_SIZE := Vector2i(512, 400)
+const WEAR := [0, 3, 2, 5, 3, 0]  # by a man's state, each step
+## Grass that follows the camera, by quality: tufts, and metres across.
+const TURF := [[7000, 46.0], [16000, 64.0], [36000, 90.0]]
+const TURF_CEILING := 70.0  # metres up, where tufts are too small to see
 
 var _river_y := PackedFloat32Array()  # the river's y at each metre of x, from -HALF - 100
 var _hill := Vector2(1e6, 0)
 var _noise := FastNoiseLite.new()
 var _far_noise := FastNoiseLite.new()
 var _random := RandomNumberGenerator.new()
+var _wear := PackedByteArray()
+var _wear_picture: ImageTexture
+var _lie: ImageTexture  # height and grassiness of the ground, for the turf
+var _turf: MultiMeshInstance3D
+var _turf_span := 0.0
+var _weathered := ShaderMaterial.new()
 
 
 func at(x: float, y: float, above := 0.0) -> Vector3:
@@ -44,6 +57,8 @@ func height(x: float, y: float) -> float:
 
 func build(welcome: Dictionary, quality: int) -> void:
 	_random.seed = 7
+	_weathered.shader = preload("res://shaders/scenery.gdshader")
+	_weathered.set_shader_parameter("paint", preload("res://art/scenery/hexagons_medieval.png"))
 	_noise.frequency = 0.02
 	_far_noise.frequency = 0.006
 	var places := {}
@@ -60,8 +75,47 @@ func build(welcome: Dictionary, quality: int) -> void:
 		_build_farm(farm)
 	_build_camp(camp)
 	_build_woods()
-	if quality > 0:
-		_build_grass(14000 if quality == 1 else 42000)
+	_build_turf(TURF[quality][0], TURF[quality][1])
+
+
+## Feet turn grass to mud. Four floats per man (x, y, state, facing).
+func trample(table: PackedFloat32Array) -> void:
+	for i in range(0, table.size(), 4):
+		var amount: int = WEAR[int(table[i + 2])]
+		if amount == 0:
+			continue
+		var column := int(table[i] - WEAR_FROM.x)
+		var row := int(table[i + 1] - WEAR_FROM.y)
+		if column >= 0 and column < WEAR_SIZE.x and row >= 0 and row < WEAR_SIZE.y:
+			var dot := row * WEAR_SIZE.x + column
+			_wear[dot] = mini(255, _wear[dot] + amount)
+	_wear_picture.update(_wear_image())
+
+
+func _wear_image() -> Image:
+	return Image.create_from_data(WEAR_SIZE.x, WEAR_SIZE.y, false, Image.FORMAT_R8, _wear)
+
+
+func show_at(camera: Camera3D) -> void:
+	var eye := camera.position
+	_turf.visible = eye.y - height(-eye.z, -eye.x) < TURF_CEILING
+	if _turf.visible:
+		var ahead := -camera.basis.z
+		var middle := Vector2(eye.x, eye.z) + Vector2(ahead.x, ahead.z).normalized() * _turf_span * 0.4
+		_turf.material_override.set_shader_parameter("middle", middle)
+
+
+## Lets a shader look up the height of the ground.
+func show_lie(paint: ShaderMaterial) -> void:
+	paint.set_shader_parameter("lie", _lie)
+	paint.set_shader_parameter("lie_from", Vector2(-CENTRE.y - HALF - CELL / 2, -CENTRE.x - HALF - CELL / 2))
+	paint.set_shader_parameter("lie_size", _lie.get_width() * CELL)
+
+
+func _show_wear(paint: ShaderMaterial) -> void:
+	paint.set_shader_parameter("wear", _wear_picture)
+	paint.set_shader_parameter("wear_from", WEAR_FROM)
+	paint.set_shader_parameter("wear_size", Vector2(WEAR_SIZE))
 
 
 func _trace_river(points: Array) -> void:
@@ -88,6 +142,8 @@ func _build_ground(farm: Vector2, camp: Vector2) -> void:
 	var points := PackedVector3Array()
 	var colors := PackedColorArray()
 	var indices := PackedInt32Array()
+	var lie := PackedFloat32Array()
+	lie.resize(side * side * 2)
 	points.resize(side * side)
 	colors.resize(side * side)
 	for row in side:
@@ -102,6 +158,8 @@ func _build_ground(farm: Vector2, camp: Vector2) -> void:
 			var worn := 1.0 - smoothstep(0.7, 1.15, yard.length())
 			worn = maxf(worn, 0.55 * (1.0 - smoothstep(0.5, 1.2, lane.length())))
 			colors[i] = Color(sand, worn, 0)
+			lie[i * 2] = points[i].y
+			lie[i * 2 + 1] = 1.0 - maxf(sand, worn)
 	for row in side - 1:
 		for column in side - 1:
 			var i := row * side + column
@@ -114,6 +172,11 @@ func _build_ground(farm: Vector2, camp: Vector2) -> void:
 	var tool := SurfaceTool.new()
 	tool.create_from_arrays(arrays)
 	tool.generate_normals()
+	var picture := Image.create_from_data(side, side, false, Image.FORMAT_RGF, lie.to_byte_array())
+	picture.convert(Image.FORMAT_RGH)
+	_lie = ImageTexture.create_from_image(picture)
+	_wear.resize(WEAR_SIZE.x * WEAR_SIZE.y)
+	_wear_picture = ImageTexture.create_from_image(_wear_image())
 	var blotches := NoiseTexture2D.new()
 	blotches.noise = FastNoiseLite.new()
 	blotches.noise.fractal_octaves = 5
@@ -122,6 +185,7 @@ func _build_ground(farm: Vector2, camp: Vector2) -> void:
 	var paint := ShaderMaterial.new()
 	paint.shader = preload("res://shaders/ground.gdshader")
 	paint.set_shader_parameter("blotches", blotches)
+	_show_wear(paint)
 	_show(tool.commit(), paint, Vector3.ZERO, false)
 
 
@@ -152,6 +216,11 @@ func _place(model: String, x: float, y: float, tall: float, turn := 0.0) -> void
 	scene.scale = Vector3.ONE * tall / _box(scene).size.y
 	scene.rotation.y = turn
 	scene.position = at(x, y, -0.1)
+	var parts := scene.find_children("*", "MeshInstance3D", true, false)
+	if scene is MeshInstance3D:
+		parts.append(scene)
+	for part: MeshInstance3D in parts:
+		part.material_override = _weathered
 	add_child(scene)
 
 
@@ -179,7 +248,11 @@ func _build_farm(farm: Vector2) -> void:
 			for column in 90:
 				var x := farm.x + plot.position.x + column * plot.size.x / 90.0
 				stalks.append(Vector3(x, farm.y + plot.position.y + row * plot.size.y / 24.0, 1.1))
-	_scatter(_blade_mesh(0.16), stalks, Color(0.83, 0.67, 0.30), 0.12)
+	var paint := ShaderMaterial.new()
+	paint.shader = preload("res://shaders/grass.gdshader")
+	paint.set_shader_parameter("tint", Color(0.62, 0.52, 0.34))
+	paint.set_shader_parameter("sway", 0.12)
+	_scatter(_blade_mesh(0.16), stalks, paint, false)
 
 
 func _build_camp(camp: Vector2) -> void:
@@ -194,7 +267,9 @@ func _build_camp(camp: Vector2) -> void:
 
 
 func _build_woods() -> void:
-	var kinds := {"tree_single_A": [], "tree_single_B": [], "rock_single_A": [], "rock_single_C": []}
+	var pines: Array[Array] = [[], [], []]
+	var dead := []
+	var rocks: Array[Array] = [[], []]
 	for i in 2600:
 		var x := CENTRE.x + _random.randf_range(-HALF, HALF) * 0.95
 		var y := CENTRE.y + _random.randf_range(-HALF, HALF) * 0.95
@@ -203,35 +278,49 @@ func _build_woods() -> void:
 			continue
 		if _noise.get_noise_2d(x * 0.8, y * 0.8) < 0.02 and i % 9:
 			continue
-		var tree: String = "tree_single_A" if i % 3 else "tree_single_B"
-		kinds[tree].append(Vector3(x, y, _random.randf_range(7.0, 12.0)))
+		var spot := Vector3(x, y, _random.randf_range(8.0, 17.0))
+		if i % 7:
+			pines[i % 3].append(spot)
+		else:
+			dead.append(spot)
 	for i in 90:
 		var x := _random.randf_range(-150.0, 330.0)
 		var side := 1.0 if i % 2 else -1.0
 		var bank := _river_y[int(x + HALF + 100.0)] if _river_y else 1e6
-		var kind: String = "rock_single_A" if i % 3 else "rock_single_C"
-		kinds[kind].append(Vector3(x, bank + side * _random.randf_range(10.0, 14.0), _random.randf_range(0.4, 1.1)))
-	for kind: String in kinds:
-		var model: Node3D = load("res://art/scenery/%s.gltf" % kind).instantiate()
-		var part: MeshInstance3D = (
-			model if model is MeshInstance3D else model.find_children("*", "MeshInstance3D", true, false)[0]
-		)
-		_scatter(part.mesh, PackedVector3Array(kinds[kind]), Color.WHITE, 0.0, true)
-		model.free()
+		rocks[i % 2].append(Vector3(x, bank + side * _random.randf_range(10.0, 14.0), _random.randf_range(0.4, 1.3)))
+	var paint := Plants.paint()
+	for spots in pines:
+		_scatter(Plants.pine(_random, false), PackedVector3Array(spots), paint)
+	_scatter(Plants.pine(_random, true), PackedVector3Array(dead), paint)
+	for spots in rocks:
+		_scatter(Plants.rock(_random), PackedVector3Array(spots), paint)
 
 
-func _build_grass(count: int) -> void:
-	var tufts := PackedVector3Array()
+## Tufts for one patch; the shader keeps it in front of the camera.
+func _build_turf(count: int, span: float) -> void:
+	_turf_span = span
+	var many := MultiMesh.new()
+	many.transform_format = MultiMesh.TRANSFORM_3D
+	many.mesh = _blade_mesh(0.10)
+	many.instance_count = count
 	for i in count:
-		var x := _random.randf_range(-140.0, 330.0)
-		var y := _random.randf_range(-190.0, 190.0)
-		if _river_distance(x, y) > 14.0 and _noise.get_noise_2d(x * 2, y * 2) > -0.15:
-			tufts.append(Vector3(x, y, _random.randf_range(0.25, 0.7)))
-	_scatter(_blade_mesh(0.22), tufts, Color(0.40, 0.49, 0.20), 0.10)
+		var turned := Basis(Vector3.UP, _random.randf() * TAU).scaled(Vector3(1, _random.randf_range(0.2, 0.5), 1))
+		many.set_instance_transform(i, Transform3D(turned, Vector3(_random.randf() * span, 0, _random.randf() * span)))
+	var paint := ShaderMaterial.new()
+	paint.shader = preload("res://shaders/turf.gdshader")
+	show_lie(paint)
+	paint.set_shader_parameter("span", span)
+	_show_wear(paint)
+	_turf = MultiMeshInstance3D.new()
+	_turf.multimesh = many
+	_turf.material_override = paint
+	_turf.custom_aabb = AABB(Vector3(-900, -20, -900), Vector3(1800, 100, 1800))
+	_turf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_turf)
 
 
 ## Many copies in one draw call. Each spot is (x, y, height in metres).
-func _scatter(mesh: Mesh, spots: PackedVector3Array, tint: Color, sway: float, solid := false) -> void:
+func _scatter(mesh: Mesh, spots: PackedVector3Array, paint: Material, shadow := true) -> void:
 	var many := MultiMesh.new()
 	many.transform_format = MultiMesh.TRANSFORM_3D
 	many.mesh = mesh
@@ -243,12 +332,8 @@ func _scatter(mesh: Mesh, spots: PackedVector3Array, tint: Color, sway: float, s
 		many.set_instance_transform(i, Transform3D(turned, at(spot.x, spot.y, -0.05)))
 	var shown := MultiMeshInstance3D.new()
 	shown.multimesh = many
-	if not solid:
-		var paint := ShaderMaterial.new()
-		paint.shader = preload("res://shaders/grass.gdshader")
-		paint.set_shader_parameter("tint", tint)
-		paint.set_shader_parameter("sway", sway)
-		shown.material_override = paint
+	shown.material_override = paint
+	if not shadow:
 		shown.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(shown)
 
