@@ -13,7 +13,7 @@ import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +33,17 @@ class Provider:
     # Stand-ins while the default model is over its limit. Only useful where
     # limits are per model, and only models that enforce the answer format.
     fallbacks: tuple[str, ...] = ()
+    # For the few questions worth reasoning about: a cohort commander's.
+    thinking: dict[str, Any] = field(default_factory=dict)
 
 
 def _groq_extra(model: str) -> dict[str, Any]:
     # gpt-oss can't stop reasoning, only do less of it; Qwen can.
     return {"reasoning_effort": "none" if model.startswith("qwen/") else "low"}
+
+
+def _cerebras_extra(model: str) -> dict[str, Any]:
+    return {"reasoning_effort": "none" if model.startswith("qwen") else "low"}
 
 
 def _openrouter_extra(model: str) -> dict[str, Any]:
@@ -58,6 +64,15 @@ HOSTED = {
         key_check="/models",
         extra=_groq_extra,
         fallbacks=("openai/gpt-oss-20b", "qwen/qwen3.8-27b"),
+    ),
+    "cerebras": Provider(
+        url="https://api.cerebras.ai/v1",
+        model="qwen-3.8-27b",
+        key_variable="CEREBRAS_API_KEY",
+        keys_page="https://cloud.cerebras.ai",
+        key_check="/models",
+        extra=_cerebras_extra,
+        thinking={"reasoning_effort": "low", "max_tokens": 5000},
     ),
     "openrouter": Provider(
         url="https://openrouter.ai/api/v1",
@@ -129,6 +144,7 @@ def connect(provider: str, model: str | None = None, url: str = "", **settings: 
         api_key=key,
         extra=service.extra(name),
         fallbacks=() if model else tuple((m, service.extra(m)) for m in service.fallbacks),
+        thinking=service.thinking,
         max_tokens=600,  # includes a little reasoning; the answer itself is about 40
         limit_text_length=False,
         **settings,

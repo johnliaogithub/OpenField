@@ -136,7 +136,10 @@ class Trigger(enum.Enum):
     TARGET_GONE = "The enemy you were attacking is destroyed."
     ENEMY_RUNS = "Enemy soldiers near you are running away"
     CHASE_OVER = "There is nobody left within reach to chase."
-    WORD = "Your centurions have acted on their own"  # only for their commander
+    CAUGHT = "You are caught in a fight on your way"  # centurions only
+    # The rest are only for the commander of a cohort.
+    WORD = "Word from your centurions"
+    EVENT = "The battle has changed"
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,8 @@ class Force:
     doing: str = ""  # friends only, e.g. "attack enemy_centre"
     fighting: bool = False  # friends only: his men are in melee right now
     running: int = 0  # enemies only: men fleeing who are still on the field
+    facing: float = 0.0  # the way his men look
+    foes: tuple[str, ...] = ()  # who he is fighting: labels of enemies, names of friends
 
     @property
     def position(self) -> tuple[float, float]:
@@ -181,6 +186,9 @@ class Decision:
     report: str
     wake: str = NOTHING  # one of wake_choices(): when to ask him again
     memory: str = ""  # his note to himself, shown to him next time
+    # Centurions only (centurion.py). Their `report` is empty unless there's news.
+    obeys: bool = True
+    face: str = ""  # a direction or an enemy; "" is the nearest enemy
 
     @property
     def order(self) -> str:
@@ -203,6 +211,7 @@ class DecisionRequest:
     current: Decision
     messages: tuple[dict[str, str], ...]
     schema: dict
+    think: bool = False  # worth a moment's reasoning, where the service allows it
     max_tokens: int = 0  # room for an answer longer than an officer's; 0 is the usual
 
 
@@ -301,6 +310,7 @@ def force_name(label: str) -> str:
 def in_words(order: str) -> str:
     """For the player: "attack enemy_first" -> "attack enemy's first"."""
     order = re.sub(rf"enemy_({'|'.join(CENTURIES)})\b", r"enemy's \1", order)
+    order = re.sub(r"_of_\([^)]*\)", "", order)  # a fixed spot, in coordinates
     return order.replace("_", " ")
 
 
@@ -316,16 +326,17 @@ def wake_choices(situation: Situation) -> list[str]:
 
 
 def decision_schema(places: list[str], wakes: list[str]) -> dict:
+    properties = {
+        "action": {"type": "string", "enum": list(ACTIONS)},
+        "place": {"type": "string", "enum": places},
+        "report": {"type": "string", "maxLength": MAX_REPORT_CHARS},
+        "wake": {"type": "string", "enum": wakes},
+        "memory": {"type": "string", "maxLength": MAX_MEMORY_CHARS},
+    }
     return {
         "type": "object",
-        "properties": {
-            "action": {"type": "string", "enum": list(ACTIONS)},
-            "place": {"type": "string", "enum": places},
-            "report": {"type": "string", "maxLength": MAX_REPORT_CHARS},
-            "wake": {"type": "string", "enum": wakes},
-            "memory": {"type": "string", "maxLength": MAX_MEMORY_CHARS},
-        },
-        "required": ["action", "place", "report", "wake", "memory"],
+        "properties": properties,
+        "required": list(properties),
         "additionalProperties": False,
     }
 
@@ -380,8 +391,7 @@ def _describe(force: Force, origin: Force, facing: float) -> str:
 def _system_prompt(officer: Officer, roster: tuple[Officer, ...]) -> str:
     # Constant for the whole battle and always first, so a server's prefix
     # cache only has to process the short situation below on each call.
-    unit, wing = officer.unit, officer.wing
-    units = "wings" if unit == "wing" else "centuries"
+    wing = officer.wing
     colleagues = [o for o in roster if o.wing != wing]
     to_friends = "\n".join(
         f'- "go to {o.name}", "join the {o.wing}", "help {o.name}": move {o.label}'
@@ -389,32 +399,20 @@ def _system_prompt(officer: Officer, roster: tuple[Officer, ...]) -> str:
     )
     *most, last = [f'{o.name} ("{o.wing}", {o.label})' for o in colleagues]
     others = f"{', '.join(most)} and {last}"
-    if unit == "wing":
-        who = f"""You are {officer.name}, a Roman officer. You command the {wing} wing.
-"{wing} flank", "{wing} wing", "{wing}" and "{officer.name}" mean YOU."""
-        enemies = "enemy_left, enemy_centre or enemy_right"
-    else:
-        side = [o.name for o in roster if o.side == officer.side]
-        who = f"""You are {officer.name}, a Roman centurion. You command the {wing} century.
-"{wing} century" and "{officer.name}" mean YOU. "{officer.side}" means {" and ".join(side)}.
-The cohort's six centuries start in one line, first to sixth from left to right. You are
-not tied to your place in it: go where you do most good. But a gap in the line lets the
-enemy at your neighbours' sides, and a century alone among enemies is soon surrounded."""
-        enemies = "enemy_first to enemy_sixth, each one century"
-    peers = "officers" if unit == "wing" else "centurions"
-    return f"""{who}
-Your fellow {peers} are {others}: orders addressed to them are not yours.
+    return f"""You are {officer.name}, a Roman officer. You command the {wing} wing.
+"{wing} flank", "{wing} wing", "{wing}" and "{officer.name}" mean YOU.
+Your fellow officers are {others}: orders addressed to them are not yours.
 "everyone", "all" or an order naming nobody includes you.
 Your character: {officer.personality}
 Speak as a Roman of Caesar's day. Men fight with swords, shields and javelins: nobody
 shoots, so never say "under fire".
 
-Choose one action and one place, then report to the General in your own voice, in under 12 words.
-The report must say what you are actually doing, matching your action.
+Choose one action and one place, then report to the General in your own voice,
+in under 12 words. The report must say what you are actually doing, matching your action.
 Actions:
 - move: march to a place to take, seize or defend it, and stay there
 - hold: stay where you are (place: here)
-- attack: charge an enemy force (place: {enemies})
+- attack: charge an enemy force (place: enemy_left, enemy_centre or enemy_right)
 - pursue: run down an enemy force's fleeing men (place: that enemy). It kills many who
   would come back, but tires and scatters yours and leaves your place empty
 - retreat: pull back to a place without fighting. Only to one of your ways back
@@ -430,9 +428,9 @@ You are always asked again on a new order, enemy contact or heavy losses. Also c
 Striking an enemy's side takes two steps, and is far deadlier than his front, where
 shields face you. First move to left_of_ or right_of_ that enemy with wake "arrived"
 and note the attack to come. When you are there, attack him.
-Two {units} attacking one enemy from the same side get in each other's way: if a friend
+Two wings attacking one enemy from the same side get in each other's way: if a friend
 is already attacking him, go to his open side first, unless ordered otherwise.
-Going to a fellow {peers[:-1]} is always a move to his {unit}, wherever he is now:
+Going to a fellow officer is always a move to his wing, wherever he is now:
 {to_friends}
 Follow the General's order. Depart from it only if your situation makes it
 clearly wrong, and say why.
@@ -485,16 +483,9 @@ def build_request(
     field: Battlefield,
     situation: Situation,
     happened: str = "",
-    superior: str = "the General",
 ) -> DecisionRequest:
-    """`superior` is who gives him his orders and hears his reports."""
     system = _system_prompt(officer, roster)
     now = _situation_prompt(trigger, order_text, current, field, situation, happened)
-    if superior != "the General":
-        system = system.replace("the General", superior).replace(
-            "Your character:", f"{superior} commands your whole cohort.\nYour character:"
-        )
-        now = now.replace("from the General", f"from {superior}")
     return DecisionRequest(
         officer=officer,
         trigger=trigger,

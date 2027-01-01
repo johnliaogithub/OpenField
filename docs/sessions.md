@@ -44,7 +44,10 @@ is safe; renaming or removing one isn't.
   - `events`: `[who, whom, kind]`; kind 0 blow, 1 killing blow, 2 javelin.
   - `posts` (your officers), `enemies`, `riders`, `log`, `fighting` (men left on
     each side), `time`, `speed`, `result`, and `enemy_plan` once it's over.
-- `log`: new messages, sent at once.
+  - `confirmed`: new plain yeses, `{line, name}`: who said yes to which order. `line`
+    is the order's own `line`, its place in `staff.log`. Drawn as a tick beside it.
+- `log`: new messages, sent at once. Each has `line`, its place in `staff.log`: an
+  order sent this way can overtake older lines in steps still waiting to be drawn.
 
 The battle is flat: x is forward from the player, y is to his left. In Godot,
 forward is -Z and left is -X, so battle (x, y) is Godot (-y, height, -x). Hills

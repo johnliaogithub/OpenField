@@ -5,6 +5,7 @@ or combat (see docs/roadmap.md, terrain features)."""
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 
@@ -39,6 +40,38 @@ RIVER_FIELD = Battlefield(
     headquarters=(-60.0, 0.0),
     river=((-120.0, 150.0), (0.0, 135.0), (110.0, 112.0), (210.0, 130.0), (360.0, 120.0)),
 )
+
+
+# Ways to go, as an answer spells them: degrees to the left of ahead.
+DIRECTIONS = {
+    "ahead": 0,
+    "ahead_left": 45,
+    "left": 90,
+    "behind_left": 135,
+    "behind": 180,
+    "behind_right": -135,
+    "right": -90,
+    "ahead_right": -45,
+}
+_OFFSET = re.compile(rf"(\d+)_m_({'|'.join(DIRECTIONS)})_of_(.+)")
+
+
+def offset_name(metres: int, way: str, anchor: str) -> str:
+    """A spot as a place name: "25_m_left_of_enemy_second"."""
+    return f"{metres}_m_{way}_of_{anchor}"
+
+
+def split_offset(place: str) -> tuple[int, str, str] | None:
+    """(metres, direction, what it is measured from), if it's such a spot."""
+    match = _OFFSET.fullmatch(place)
+    return (int(match[1]), match[2], match[3]) if match else None
+
+
+def step_from(
+    spot: tuple[float, float], metres: float, way: str, facing: float
+) -> tuple[float, float]:
+    angle = facing + math.radians(DIRECTIONS[way])
+    return spot[0] + metres * math.cos(angle), spot[1] + metres * math.sin(angle)
 
 
 def distance(a: tuple[float, float], b: tuple[float, float]) -> float:

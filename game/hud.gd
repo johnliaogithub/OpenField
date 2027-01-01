@@ -14,6 +14,8 @@ const PARCHMENT := Color("eee4cc")
 const CARD := Color("f8f1de")
 const GOLD := Color("be923a")
 const RED := Color("b02622")
+const GREEN := Color("4c7f34")
+const NAMED := 3  # when more than this say yes to one order, each is only a letter
 const BLUE := Color("2c589c")
 
 var typed: LineEdit
@@ -31,6 +33,7 @@ var _scroll := ScrollContainer.new()
 var _following := true
 var _messages := VBoxContainer.new()
 var _tags := Control.new()
+var _orders := {}  # line of the log -> {row: where the yeses go, names}
 var _hints: Array[Label] = []
 var _notice := Label.new()
 var _tag_list: Array[Dictionary] = []
@@ -330,6 +333,8 @@ func step(message: Dictionary) -> void:
 		_meter(card.strength, post.men / maxf(1, post.total))
 		_meter(card.spirits, post.spirits if post.men else 0.0)
 	add_lines(message.log)
+	for yes: Dictionary in message.get("confirmed", []):
+		_confirm(int(yes.line), yes.name)
 
 
 func _age(then: Variant, now: float) -> String:
@@ -367,7 +372,16 @@ func add_lines(lines: Array) -> void:
 		bubble.add_child(body)
 		var seconds := int(line.time)
 		var stamp := _label("%d:%02d" % [seconds / 60, seconds % 60], 12, FAINT)
-		body.add_child(_pair(_label(line.speaker, 13, color), stamp))
+		var heading := _pair(_label(line.speaker, 13, color), stamp)
+		body.add_child(heading)
+		if mine:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 5)
+			row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			heading.add_theme_constant_override("separation", 10)
+			heading.add_child(row)
+			heading.move_child(row, 1)
+			_orders[int(line.line)] = {"row": row, "names": []}
 		var words := _label(line.report, 15, INK)
 		words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		body.add_child(words)
@@ -379,6 +393,33 @@ func add_lines(lines: Array) -> void:
 		margin.add_theme_constant_override("margin_left" if mine else "margin_right", 40)
 		margin.add_child(bubble)
 		_messages.add_child(margin)
+
+
+## Someone says a plain yes to an order: a tick beside it, and who.
+func _confirm(line: int, who: String) -> void:
+	if not _orders.has(line) or who in _orders[line].names:
+		return
+	var row: HBoxContainer = _orders[line].row
+	var names: Array = _orders[line].names
+	names.append(who)
+	for old in row.get_children():
+		row.remove_child(old)
+		old.queue_free()
+	row.add_child(_tick())
+	for name: String in names:
+		row.add_child(_label(name if names.size() <= NAMED else name[0], 12, _colors.get(name, FAINT).darkened(0.25), true))
+
+
+## Drawn, as not every computer's font has one.
+func _tick() -> Control:
+	var tick := Control.new()
+	tick.custom_minimum_size = Vector2(12, 12)
+	tick.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tick.draw.connect(
+		func() -> void: tick.draw_polyline([Vector2(1, 6.5), Vector2(4.5, 10), Vector2(11, 2)], GREEN, 2.2, true)
+	)
+	return tick
 
 
 ## Tags: {at: Vector2 on screen, text, color, share (strength, or below 0 for none)}

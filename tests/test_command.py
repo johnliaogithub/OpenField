@@ -270,7 +270,8 @@ def test_same_answers_give_the_same_battle_and_a_training_record(tmp_path) -> No
             session.advance()
         results.append((session.result, session.fighting(PLAYER), path.read_text()))
     assert results[0] == results[1]
-    records = [json.loads(line) for line in results[0][2].splitlines()]
+    rows = [json.loads(line) for line in results[0][2].splitlines()]
+    records = [r for r in rows if r["type"] == "decision"]
     assert {r["officer"] for r in records} == {"Marcus", "Titus", "Gaius"}
     assert sum(r["kills"] for r in records) > 0
     assert records[0]["messages"][0]["role"] == "system"

@@ -54,6 +54,7 @@ class ChatBackend:
         api_key: str = "",
         extra: dict[str, Any] | None = None,
         fallbacks: tuple[tuple[str, dict[str, Any]], ...] = (),
+        thinking: dict[str, Any] | None = None,
         max_tokens: int = 200,
         limit_text_length: bool = True,
         patience_s: float = 10.0,
@@ -63,19 +64,23 @@ class ChatBackend:
     ) -> None:
         """`extra` is merged into each request body, for settings that differ
         between services. `fallbacks` are (model, extra) pairs to use, in order,
-        while earlier models are over their limit. `limit_text_length` keeps `maxLength` in the
-        schema, which not every service accepts. `patience_s` is the longest
-        rate-limit pause worth sitting out; beyond it the request fails."""
+        while earlier models are over their limit. `thinking` replaces
+        parts of the body for requests that ask for it (DecisionRequest.think).
+        `limit_text_length` keeps `maxLength` in the schema, which not every service
+        accepts. `patience_s` is the longest rate-limit pause worth sitting out; beyond
+        it the request fails."""
         self.url = url.rstrip("/")
         self.model = model
         self.extra = extra or {}
         self.fallbacks = fallbacks
+        self.thinking = thinking or {}
         self._resting_until: dict[str, float] = {}
         self.max_tokens = max_tokens
         self.limit_text_length = limit_text_length
         self.patience_s = patience_s
         self.timeout_s = timeout_s
         self.temperature = temperature
+        self.tokens = {"in": 0, "cached": 0, "out": 0}  # what a service charges for
         self.answer_seconds: list[float] = []  # server time only, no queueing or pauses
         self._headers = {
             "Content-Type": "application/json",
@@ -109,6 +114,8 @@ class ChatBackend:
         # An officer's own model (a trained adapter) has no substitute.
         own = request.officer.model
         choices = ((own, self.extra),) if own else ((self.model, self.extra), *self.fallbacks)
+        if request.think:
+            choices = tuple((model, extra | self.thinking) for model, extra in choices)
         reply, model = self._first_available(body, choices)
         content = reply["choices"][0]["message"].get("content")
         if not content:  # a reasoning model can spend its whole allowance thinking
@@ -153,6 +160,11 @@ class ChatBackend:
         with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
             reply = json.load(response)
         self.answer_seconds.append(time.perf_counter() - started)
+        usage = reply.get("usage") or {}
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        self.tokens["in"] += usage.get("prompt_tokens") or 0
+        self.tokens["cached"] += cached
+        self.tokens["out"] += usage.get("completion_tokens") or 0
         return reply
 
     def close(self) -> None:
@@ -183,10 +195,14 @@ class KeywordBackend:
 
     def submit(self, request: DecisionRequest) -> Future[Answer]:
         future: Future[Answer] = Future()
-        future.set_result(Answer(json.dumps(self._answer(request)), self.model))
+        answer = self._answer(request)
+        if request.officer.unit == "century":  # he only speaks up when there's news
+            said = answer.pop("report")
+            answer |= {"obeys": True, "news": said if request.trigger is Trigger.LOSSES else ""}
+        future.set_result(Answer(json.dumps(answer), self.model))
         return future
 
-    def _answer(self, request: DecisionRequest) -> dict[str, str]:
+    def _answer(self, request: DecisionRequest) -> dict[str, Any]:
         wing = request.officer.wing
         if request.officer.unit == "cohort":
             return _pass_on(request)
@@ -243,11 +259,10 @@ class KeywordBackend:
         return {"action": "hold", "place": HERE, "report": "Holding here."}
 
 
-def _pass_on(request: DecisionRequest) -> dict[str, str]:
+def _pass_on(request: DecisionRequest) -> dict[str, Any]:
     """A cohort's commander who adds nothing: the General's words go to whoever they name."""
-    answer = dict.fromkeys(request.schema["properties"], "") | {"wake": NOTHING}
+    answer = dict.fromkeys(request.schema["properties"], "") | {"obeys": True, "wake": NOTHING}
     if request.trigger is Trigger.ORDER:
-        answer["report"] = "Passing on your order."
         for century in addressed_wings(request.order_text, CENTURIONS):
             if century in answer:
                 answer[century] = request.order_text

@@ -31,6 +31,7 @@ python scripts/play.py --provider groq --model openai/gpt-oss-20b
 | `--provider` | Key | Default model | Free limits (checked 2026-12-30) |
 |---|---|---|---|
 | `groq` | [GROQ_API_KEY](https://console.groq.com/keys) | `openai/gpt-oss-120b` | 10 requests a minute, 100 a day, per model |
+| `cerebras` | [CEREBRAS_API_KEY](https://cloud.cerebras.ai) | `qwen-3.8-27b` | $5 of credit for 30 days, needs a card; 300 requests a minute (2027-01-01) |
 | `openrouter` | [OPENROUTER_API_KEY](https://openrouter.ai/settings/keys) | `z-ai/glm-5.3:free` | shown on your OpenRouter account |
 
 On OpenRouter, pick a model that supports structured outputs. Keys are read
@@ -49,7 +50,7 @@ than 10 seconds, the log says so and the officer keeps doing what he was doing. 
 |---|---|---|
 | (none) | three officers, two centuries each | about 20 |
 | `--centurions` | six centurions, one century each | about 35 |
-| `--chain` | Titus, who commands the six centurions | 47 in the first 4 minutes, not measured to the end |
+| `--chain` | Titus, who commands the six centurions | about 70, or 17 cents on Cerebras |
 
 The last two need `--view 3d`. The enemy and the starting line are the same in all
 three. With `--chain`, name what you want done, not who does it: Titus decides that.
@@ -358,9 +359,11 @@ sequenceDiagram
     Titus->>Pullo: new orders, if he wants any
 ```
 
-Titus rides in the middle of the centuries he has left. He is asked on your order, first
+Titus stays behind the middle of the centuries he has left, and rides after them once
+they have moved 15 m. On Cerebras he is given time to reason (under 2 s). He is asked on your order, first
 contact, heavy losses, his own timer, and when centurions have acted alone. Code:
-`openfield/command/cohort.py`.
+`openfield/command/cohort.py`. What a centurion sees and may answer: `centurion.py`.
+A plain yes is only a tick, at both steps.
 
 ## What an officer is doing
 
@@ -399,8 +402,10 @@ worse on orders it hasn't met. With `--provider groq` a run uses 20 of the day's
 with Titus"). The 2B model gets 12: 6 of the 8 the prompt was tuned on and 6 of
 the 8 it wasn't.
 
-`play.py --record decisions.jsonl` (or `GameSession(record_to=...)`) writes one
-line per decision: the full prompt, the answer, and the kills and losses that
+Every battle you play is saved in `battles/` (git-ignored), one file each: a header, every
+decision with its full prompt and answer, a snapshot every 5 s (where everyone is, what
+he's doing, what was said), and the result with the tokens used. `--record FILE` puts it
+elsewhere, and `GameSession(record_to=...)` does the same in code. Each decision has the kills and losses that
 followed before the next decision. A LoRA personality is then a choice of
 reward over those lines, such as weighting kills up for Gaius and losses up for
 Marcus.

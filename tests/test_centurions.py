@@ -60,14 +60,14 @@ def test_orders_reach_the_right_centurions():
     assert sent("Quintus, support Vorenus") == ["fourth"]
 
 
-def test_he_is_told_who_he_is_and_sees_every_enemy_century():
+def test_he_is_told_who_he_is_and_sees_who_is_before_him():
     session = _session()
     session.staff.send_order("Pullo, attack")
     request = session.staff.posts[1].thoughts[0].request
     system, now = (m["content"] for m in request.messages)
     assert "You are Pullo, a Roman centurion. You command the second century." in system
     assert " wing" not in system and "_wing" not in system
-    assert all(f"enemy_{c}: 16 men" in now for c in CENTURIES)
+    assert "enemy_second: 16 men" in now and "enemy_sixth" not in now  # too far to matter
 
 
 @pytest.mark.parametrize("plan", PLANS)
@@ -78,3 +78,14 @@ def test_a_whole_battle_against_every_plan(plan):
         session.advance()
     assert session.result is not None
     assert session.fighting(PLAYER) >= 0
+
+
+def test_an_idle_century_can_see_the_others_to_help_them():
+    """Each is a Cohort of its own here, so its neighbours have to be looked for wider."""
+    session = _session()
+    seen = [
+        session._observations[agent]["friendly_mask"].sum()
+        for agent, _policy in session._centurions
+        if agent.startswith("century_0")
+    ]
+    assert seen == [5] * 6

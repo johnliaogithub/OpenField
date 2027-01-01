@@ -72,6 +72,15 @@ described in `docs/command.md`.
 - **Fast enough for ordinary computers.** Officers should decide quickly with
   the whole game running on a player's own machine.
 - **Game speed choices** suited to slower and faster typists.
+- **Winning isn't only destroying them** (John's idea). Today a side loses at a quarter
+  of its men. Instead, as in Battle Brothers, a retreat can be the right choice: outnumbered
+  ten to one, you meet them, see it can't be won and pull back in good order, or hold out
+  until night. Needs battle goals (hold, delay, break out), a way off the field, an army
+  that can walk backwards facing the enemy, nightfall, and a result that counts the men you
+  saved. Matters most once battles are linked in a campaign.
+- **A boiled-down view for centurions** (John's idea, next to try): not the whole field in
+  detail, but a very small picture of it, such as a coarse grid or one word per direction
+  ("left: open, ahead: enemy fighting Pullo"). Compare with today's text on saved battles.
 - **Officers that see the map** (a vision model) instead of a text summary.
 - **Three levels of command in every battle.** `--chain` has one officer over six AI
   centurions. Still open: several cohorts, an enemy with a chain of his own, the 2D

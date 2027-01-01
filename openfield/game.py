@@ -3,7 +3,9 @@ the tests and training rollouts all drive this same object."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 from openfield import _openfield_core as core
 from openfield.command.backends import Backend
@@ -20,6 +22,7 @@ from openfield.scenario import ScenarioSpec
 TICKS_PER_STEP = 5  # one second: officers' orders and Centurions react at this rate
 DEFEAT_FRACTION = 0.25  # a side with fewer men than this still fighting has lost
 PLAYER, ENEMY = 0, 1
+SNAPSHOT_S = 5  # how often a recorded battle notes where everyone is
 CENTURY_SPOTS = tuple((0.0, y) for y in (58.5, 41.5, 8.5, -8.5, -41.5, -58.5))
 
 
@@ -44,6 +47,7 @@ class GameSession:
         the opening orders. With officer.CENTURIONS as `officers`, each Century of
         the player's has its own AI and starts where it would under the usual three. A
         `commander` (officer.COMMANDER) takes the player's orders and gives them theirs."""
+        self._backend = backend
         self.enemy_setup = enemy or EnemySetup.pick(seed)
         alone = officers[0].unit == "century"
         self.env = OpenFieldParallelEnv(
@@ -88,6 +92,21 @@ class GameSession:
             u.faction_id: u.id for u in self.env.units if u.parent == core.INVALID_UNIT
         }
         self.result: str | None = None
+        self.record_to = record_to
+        self._finished = False
+        self._said = 0, 0  # lines of each log already recorded
+        self._record(
+            {
+                "type": "battle",
+                "seed": seed,
+                "officers": [o.name for o in officers],
+                "commander": commander.name if commander else None,
+                "enemy": enemy_faction,
+                "enemy_plan": self.enemy_setup.plan,
+                "soldiers_per_century": soldiers_per_century,
+                "model": backend.model,
+            }
+        )
 
     @property
     def seconds_per_step(self) -> float:
@@ -113,6 +132,8 @@ class GameSession:
             actions[agent] = policy.act(agent, self._observations[agent])
         self._observations, *_ = self.env.step(actions)
         self.staff.observe_combat()
+        if self.env.world.tick % (SNAPSHOT_S * TICKS_PER_STEP) == 0:
+            self._snapshot()
 
         beaten = [
             self.fighting(side) < DEFEAT_FRACTION * self.env.unit_stats(self._legions[side]).total
@@ -123,4 +144,52 @@ class GameSession:
                 (False, True): "victory",
                 (True, False): "defeat",
             }.get(tuple(beaten), "draw")
-            self.staff.finish()
+            self.finish()
+
+    def finish(self) -> None:
+        """Close the record. Also for a battle the player walks away from."""
+        if self._finished:
+            return
+        self._finished = True
+        self.staff.finish()
+        self._snapshot()
+        tokens = getattr(self._backend, "tokens", None)
+        questions = len(getattr(self._backend, "answer_seconds", ()))
+        end = {"result": self.result, "time": self.staff.now}
+        self._record({"type": "end", **end, "questions": questions, "tokens": tokens})
+
+    def _snapshot(self) -> None:
+        """Where everyone stands, and what has been said since the last one."""
+        if self.record_to is None:
+            return
+        staff = self.staff
+        logs = staff.log, getattr(staff, "inner_log", [])
+        new = [log[said:] for log, said in zip(logs, self._said, strict=True)]
+        self._said = len(logs[0]), len(logs[1])
+        ours = {
+            p.officer.wing: self._standing(p.unit_id)
+            | {"does": p.decision.order, "fights": staff.is_fighting(p)}
+            for p in staff.posts
+        }
+        enemies = {wing: self._standing(unit_id) for wing, unit_id in staff.enemy_ids.items()}
+        self._record(
+            {
+                "type": "snapshot",
+                "time": staff.now,
+                "general": staff.general,
+                "ours": ours,
+                "enemies": enemies,
+                "log": [[line.time, line.speaker, line.text] for line in new[0]],
+                "inner_log": [[line.time, line.speaker, line.text] for line in new[1]],
+                "confirmed": staff.confirmed,
+            }
+        )
+
+    def _standing(self, unit_id: int) -> dict[str, Any]:
+        force = self.staff.strength(unit_id)
+        return {"x": round(force.x, 1), "y": round(force.y, 1), "men": force.men}
+
+    def _record(self, row: dict[str, Any]) -> None:
+        if self.record_to is not None:
+            with self.record_to.open("a") as file:
+                file.write(json.dumps(row) + "\n")

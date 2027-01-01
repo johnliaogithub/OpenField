@@ -59,6 +59,7 @@ class LiveServer:
         self._window: socket.socket | None = None
         self._unread = b""
         self._logged = 0
+        self._confirmed = 0  # how many of staff.confirmed the window has been sent
 
     def run(self, still_running=lambda: True) -> None:
         """Serve one window until it closes."""
@@ -205,6 +206,7 @@ class LiveServer:
             ],
             "commander": self._commander_at(),
             "log": self._new_log(),
+            "confirmed": self._new_confirmed(),
             "fighting": fighting,
             "result": session.result,
             "enemy_plan": session.enemy_setup.title if session.result else "",
@@ -266,12 +268,25 @@ class LiveServer:
         }
 
     def _new_log(self) -> list[dict]:
-        lines = self.session.staff.log[self._logged :]
+        first = self._logged
+        lines = self.session.staff.log[first:]
         self._logged += len(lines)
         return [
-            {"time": n.time, "speaker": n.speaker, "report": n.report, "action": n.action}
-            for n in lines
+            {
+                "line": i,
+                "time": n.time,
+                "speaker": n.speaker,
+                "report": n.report,
+                "action": n.action,
+            }
+            for i, n in enumerate(lines, first)
         ]
+
+    def _new_confirmed(self) -> list[dict]:
+        """Who has said a plain yes since the last step, and to which line of the log."""
+        new = self.session.staff.confirmed[self._confirmed :]
+        self._confirmed += len(new)
+        return [{"line": line, "name": name} for line, name in new]
 
 
 class CannotShow3D(RuntimeError):

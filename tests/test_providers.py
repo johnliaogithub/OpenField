@@ -106,6 +106,14 @@ def test_groq_request_has_what_groq_needs(service) -> None:
     assert service.bodies[1]["reasoning_effort"] == "none"
 
 
+def test_only_questions_that_ask_for_it_are_thought_over(service) -> None:
+    backend = connect("cerebras")
+    backend.submit(_request()).result()
+    backend.submit(dataclasses.replace(_request(), think=True)).result()
+    assert [b["reasoning_effort"] for b in service.bodies] == ["none", "low"]
+    assert service.bodies[1]["max_tokens"] > service.bodies[0]["max_tokens"]
+
+
 def test_openrouter_only_uses_hosts_that_enforce_the_format(service) -> None:
     connect("openrouter").submit(_request()).result()
     assert service.bodies[0]["provider"] == {"require_parameters": True}

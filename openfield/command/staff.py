@@ -23,8 +23,17 @@ import numpy as np
 
 from openfield import _openfield_core as core
 from openfield.agents import make_agent_id
+from openfield.command import centurion
 from openfield.command.backends import Answer, Backend
-from openfield.command.battlefield import Battlefield, direction, distance
+from openfield.command.battlefield import (
+    DIRECTIONS,
+    Battlefield,
+    direction,
+    distance,
+    offset_name,
+    split_offset,
+    step_from,
+)
 from openfield.command.officer import (
     ARRIVED,
     BESIDE,
@@ -83,6 +92,7 @@ PURSUE_M = 120.0  # fleeing men further off than this, or off the field, have go
 NEAREST_RUNNERS = 10  # a pursuit heads for the middle of this many
 RUNS_M = 80.0  # an officer sees men running away this near
 RUNS_SHARE = 1 / 3  # ...once this much of their wing is
+BLOWS_S = 6.0  # two units who struck each other this lately are fighting
 LOSS_STEPS = (0.75, 0.5, 0.3)  # fractions of starting strength worth a rethink
 
 
@@ -113,6 +123,14 @@ class Rider:
     news: Report | None = None  # with a report: how the wing stood when he left
     moved_at: float = 0.0
     unasked: bool = False  # with a report: he acted without an order
+    obeys: bool = True
+    changed: bool = True  # with a report: he does something new
+    line: int = -1  # which line of the log the order was, for a tick beside it
+
+    @property
+    def confirms(self) -> bool:
+        """Nothing but a yes to an order."""
+        return not self.outbound and not self.unasked and self.obeys and not self.text
 
 
 @dataclass
@@ -122,6 +140,8 @@ class _Thought:
     request: DecisionRequest
     answer: Future[Answer]
     due: float
+    line: int = -1  # of the log, if it was the General's own order
+    facts: tuple[str, ...] = ()  # what the General must hear with the answer
 
 
 @dataclass
@@ -142,6 +162,7 @@ class _Post:
     thoughts: list[_Thought] = field(default_factory=list)
     applied_sequence: int = -1
     in_contact: bool = False
+    free: bool = True  # nobody has come to blows with him since he last decided
     seen_running: set[str] = field(default_factory=set)  # enemy wings he's been asked about
     loss_steps_seen: int = 0
     kills: int = 0
@@ -197,7 +218,9 @@ class CommandStaff:
         self.general = battlefield.headquarters
         self.riders: list[Rider] = []
         self.log: list[LogLine] = []
+        self.confirmed: list[tuple[int, str]] = []  # (line of `log`, who said yes to it)
         self._sequence = 0
+        self._blows: dict[tuple[int, int], float] = {}  # (striker, struck) -> when last
         for post in self.posts:
             post.last_report = self._report_on(post)
 
@@ -232,6 +255,7 @@ class CommandStaff:
         )
 
     def send_order(self, text: str) -> None:
+        line = len(self.log)
         self.log.append(LogLine(self.now, "You", text))
         wings = addressed_wings(text, tuple(p.officer for p in self.posts))
         for post in self.posts:
@@ -246,9 +270,9 @@ class CommandStaff:
                     )
                 )
                 continue
-            self._send_to(post, text)
+            self._send_to(post, text, line)
 
-    def _send_to(self, post: _Post, text: str) -> None:
+    def _send_to(self, post: _Post, text: str, line: int = -1) -> None:
         """An order leaves for this officer, who starts thinking at once (see above)."""
         arrives, start = self.now + self._ride_time(post), self._superior_at()
         self.riders.append(
@@ -262,7 +286,7 @@ class CommandStaff:
                 position=start,
             )
         )
-        self._think(post, Trigger.ORDER, text, arrives)
+        self._think(post, Trigger.ORDER, text, arrives, line=line)
 
     def _superior_at(self) -> tuple[float, float]:
         """Where the officers' orders come from and their reports go."""
@@ -281,7 +305,13 @@ class CommandStaff:
     def observe_combat(self) -> None:
         """Call after env.step(): credits kills and losses to whoever is in command."""
         by_unit = {post.unit_id: post for post in self.posts}
+        sides = {*self.own_ids.values(), *self.enemy_ids.values()}
         for event in self.env.last_step_events:
+            if not event.was_pilum:
+                pair = (self.env.chain_of(event.attacker), self.env.chain_of(event.defender))
+                striker, struck = (next((u for u in c if u in sides), None) for c in pair)
+                if striker is not None and struck is not None:
+                    self._blows[striker, struck] = self.now
             if not event.was_kill:
                 continue
             for unit_id in self.env.chain_of(event.attacker):
@@ -299,22 +329,54 @@ class CommandStaff:
 
     def situation(self, post: _Post) -> Situation:
         """Everything this officer knows. Limited vision goes here."""
+        own = self._force(post.officer.label, post.unit_id, post.officer.name)
         return Situation(
             facing=self.facing,
-            own=self._force(post.officer.label, post.unit_id),
-            friends=tuple(
-                self._force(
-                    p.officer.label,
-                    p.unit_id,
-                    p.officer.name,
-                    p.decision.order,
-                    self._fighting(p),
-                )
-                for p in self.posts
-                if p is not post
+            own=self._engaged(own, post.unit_id),
+            friends=tuple(self._friend(p) for p in self.posts if p is not post),
+            enemies=tuple(
+                self._engaged(self._enemy(wing, post), unit_id)
+                for wing, unit_id in self.enemy_ids.items()
             ),
-            enemies=tuple(self._enemy(w, post) for w in self.enemy_ids),
         )
+
+    def _friend(self, post: _Post) -> Force:
+        force = self._force(
+            post.officer.label,
+            post.unit_id,
+            post.officer.name,
+            post.decision.order,
+            self.is_fighting(post),
+        )
+        return self._engaged(force, post.unit_id)
+
+    def _engaged(self, force: Force, unit_id: int) -> Force:
+        """With the way his men look, and who he is exchanging blows with."""
+        table = self.env.soldier_table
+        men = np.isin(table[:, 5], self._centuries(unit_id))
+        men &= table[:, 2] < int(core.SoldierState.Routing)
+        looks = table[men, 6]
+        facing = math.atan2(np.sin(looks).sum(), np.cos(looks).sum()) if len(looks) else 0.0
+        return replace(force, facing=facing, foes=self._foes(unit_id))
+
+    def _foes(self, unit_id: int) -> tuple[str, ...]:
+        names = {p.unit_id: p.officer.name for p in self.posts}
+        names |= {unit: f"enemy_{wing}" for wing, unit in self.enemy_ids.items()}
+        lately = [pair for pair, when in self._blows.items() if self.now - when <= BLOWS_S]
+        foes = {a if b == unit_id else b for a, b in lately if unit_id in (a, b)}
+        return tuple(names[u] for u in sorted(foes) if self._force("", u).men > 0)
+
+    def _caught(self, post: _Post) -> str:
+        """Who has stopped a centurion on his way to something else, in words."""
+        action, place = post.decision.action, post.decision.place
+        if post.officer.unit != "century" or not post.free or action == "hold":
+            return ""
+        foes = self._foes(post.unit_id)
+        if not foes or self._arrived(post) or (action in ("attack", "pursue") and place in foes):
+            return ""
+        men = sum(self._force("", self.enemy_ids[f.removeprefix("enemy_")]).men for f in foes)
+        mine = self._force("", post.unit_id).men
+        return f"{' and '.join(foes)}, {men} men, against your {mine}"
 
     def _enemy(self, wing: str, post: _Post) -> Force:
         force = self._force(f"enemy_{wing}", self.enemy_ids[wing])
@@ -390,17 +452,23 @@ class CommandStaff:
             fighting,
         )
 
-    def _fighting(self, post: _Post) -> bool:
+    def is_fighting(self, post: _Post) -> bool:
         """Swords out, not just javelins or an enemy in sight."""
         table = self.env.soldier_table
         mine = np.isin(table[:, 5], self._centuries(post.unit_id))
         in_melee = np.count_nonzero(mine & (table[:, 2] == int(core.SoldierState.Melee)))
-        return in_melee > FIGHTING_SHARE * np.count_nonzero(mine)
+        return bool(in_melee > FIGHTING_SHARE * np.count_nonzero(mine))
 
     def _think(
-        self, post: _Post, trigger: Trigger, order_text: str, due: float, happened: str = ""
+        self,
+        post: _Post,
+        trigger: Trigger,
+        order_text: str,
+        due: float,
+        happened: str = "",
+        line: int = -1,
     ) -> None:
-        request = build_request(
+        asked = (
             post.officer,
             tuple(p.officer for p in self.posts),
             trigger,
@@ -409,10 +477,13 @@ class CommandStaff:
             self.battlefield,
             self.situation(post),
             happened,
-            self.superior,
         )
+        if post.officer.unit == "century":
+            request = centurion.build_request(*asked, self.superior)
+        else:
+            request = build_request(*asked)
         answer = self.backend.submit(request)
-        post.thoughts.append(_Thought(self._sequence, trigger, request, answer, due))
+        post.thoughts.append(_Thought(self._sequence, trigger, request, answer, due, line))
         self._sequence += 1
 
     def _notice_events(self) -> None:
@@ -434,8 +505,11 @@ class CommandStaff:
             elif happened := self._awaited(post):
                 trigger = Trigger.AWAITED
             thinking = any(t.trigger is not Trigger.ORDER for t in post.thoughts)
+            if trigger is None and not thinking and (happened := self._caught(post)):
+                trigger = Trigger.CAUGHT
             if trigger is None and not thinking and (happened := self._newly_running(post)):
                 trigger = Trigger.ENEMY_RUNS
+            post.free = post.free and trigger is not Trigger.CAUGHT
             post.in_contact = near
             post.loss_steps_seen = max(post.loss_steps_seen, steps)
             if trigger is not None and not thinking:
@@ -465,7 +539,7 @@ class CommandStaff:
         if wake == ARRIVED:
             return f"you have arrived at {post.decision.place}" if self._arrived(post) else ""
         friend = next(p for p in self.posts if f"{p.officer.label}{FIGHTING}" == wake)
-        return f"{friend.officer.name} is now fighting" if self._fighting(friend) else ""
+        return f"{friend.officer.name} is now fighting" if self.is_fighting(friend) else ""
 
     def _apply_ready(self, post: _Post) -> None:
         for thought in list(post.thoughts):
@@ -492,7 +566,10 @@ class CommandStaff:
         try:
             raw, model = thought.answer.result()
             places = thought.request.schema["properties"]["place"]["enum"]
-            decision = parse_decision(raw, places)
+            if post.officer.unit == "century":
+                decision = self._fixed(post, centurion.parse(raw, places))
+            else:
+                decision = parse_decision(raw, places)
             # Checked against where everyone is now, not when he was asked.
             decision = sensible(
                 decision,
@@ -525,6 +602,7 @@ class CommandStaff:
         if decision.place != post.decision.place:
             post.flank_spot = None
         post.decision = decision
+        post.free = not self._foes(post.unit_id)
         if decision.wake == ARRIVED and (
             decision.action in ("attack", "pursue") or decision.place == HERE
         ):
@@ -532,7 +610,12 @@ class CommandStaff:
         elif decision.wake == ARRIVED and self._arrived(post):
             post.decision = replace(decision, wake=ALREADY_THERE_WAKE)  # or it'd ring forever
         post.target_facing = self._facing_at(post)
-        if thought.trigger in (Trigger.AWAITED, Trigger.ENEMY_RUNS) and not changed:
+        by_order = thought.trigger is Trigger.ORDER
+        quiet = (Trigger.AWAITED, Trigger.ENEMY_RUNS)
+        has_news = (
+            decision.report if post.officer.unit == "century" else thought.trigger not in quiet
+        )
+        if not by_order and not changed and not has_news:
             return  # carrying on as before is nothing to send a rider about
         here = self.env.fighting_position(post.unit_id)
         self.riders.append(
@@ -547,20 +630,35 @@ class CommandStaff:
                 action=self._in_words(decision),
                 news=self._report_on(post),
                 moved_at=self.now,
-                unasked=thought.trigger is not Trigger.ORDER,
+                unasked=not by_order,
+                obeys=decision.obeys,
+                changed=changed,
+                line=thought.line,
             )
         )
+
+    def _fixed(self, post: _Post, decision: Decision) -> Decision:
+        """A spot measured from where he is now mustn't move along with him."""
+        offset = split_offset(decision.place)
+        if offset is None or offset[2] != HERE:
+            return decision
+        x, y = self.env.fighting_position(post.unit_id)
+        return replace(decision, place=offset_name(*offset[:2], f"({x:.0f},{y:.0f})"))
 
     def _close_record(self, post: _Post) -> None:
         """One training example: what he was told, what he answered, and what
         it led to before his next decision."""
         if post.open_record is None:
             return
-        record = post.open_record | {
-            "until": self.now,
-            "kills": post.kills,
-            "losses": post.losses,
-        }
+        record = (
+            {"type": "decision"}
+            | post.open_record
+            | {
+                "until": self.now,
+                "kills": post.kills,
+                "losses": post.losses,
+            }
+        )
         post.open_record = None
         if self.record_to is not None:
             with self.record_to.open("a") as file:
@@ -578,7 +676,10 @@ class CommandStaff:
     def _hear(self, rider: Rider) -> None:
         """A report has arrived."""
         post = self._post_of(rider.wing)
-        self.log.append(LogLine(self.now, post.officer.name, rider.text, rider.action))
+        if rider.confirms:
+            self.confirmed.append((rider.line, post.officer.name))
+        else:
+            self.log.append(LogLine(self.now, post.officer.name, rider.text, rider.action))
         if rider.news.time >= post.last_report.time:  # he may have seen for himself
             post.last_report = rider.news
 
@@ -622,6 +723,13 @@ class CommandStaff:
         fixed = self.battlefield.place(place)
         if fixed is not None:
             return fixed.x, fixed.y
+        if place.startswith("("):
+            x, y = map(float, place.strip("()").split(","))
+            return x, y
+        if offset := split_offset(place):
+            metres, way, anchor = offset
+            origin = self.locate(anchor)
+            return step_from(origin, metres, way, self.facing) if origin else None
         for side in BESIDE:
             if place.startswith(side):
                 enemy = self.locate(place.removeprefix(side))
@@ -642,7 +750,8 @@ class CommandStaff:
             runners = self._runners(place.rsplit("_", 1)[1], post)[:NEAREST_RUNNERS]
             return tuple(map(float, runners.mean(axis=0))) if len(runners) else None
         spot = self.locate(place) if place != HERE else None
-        if spot is None or not place.startswith(BESIDE):
+        beside_enemy = place.startswith(BESIDE) or (split_offset(place) and is_at_enemy(place))
+        if spot is None or not beside_enemy:
             return spot
         if post.flank_spot is None:
             enemy = self.locate(place.split("_of_", 1)[1])
@@ -652,7 +761,9 @@ class CommandStaff:
         return post.flank_spot
 
     def _facing_at(self, post: _Post) -> float:
-        """Face the nearest living enemy from where he's going."""
+        """Face the nearest living enemy from where he's going, or whatever he chose."""
+        if post.decision.face in DIRECTIONS:
+            return self.facing + math.radians(DIRECTIONS[post.decision.face])
         here = self.env.fighting_position(post.unit_id)
         target = self.locate(post.decision.place)
         if post.decision.action == "pursue" and (runners := self._target(post)):
@@ -663,6 +774,9 @@ class CommandStaff:
         living = [e.position for e in enemies if e.men > 0]
         if not living:
             return self.facing
+        chosen = self.enemy_ids.get(post.decision.face.removeprefix("enemy_"))
+        if chosen is not None and self._force("", chosen).men > 0:
+            living = [self.env.fighting_position(chosen)]
         x, y = min(living, key=lambda position: distance(target, position))
         if distance(target, (x, y)) < 5.0:  # already on top of it; bearing means nothing
             target = self.env.fighting_position(post.unit_id)
@@ -695,7 +809,8 @@ class CommandStaff:
                 for f in friends
             )
 
-        if not friends or (not is_friend(place) and not taken(0)):
+        joins = is_friend(place) and not split_offset(place)
+        if not friends or (not joins and not taken(0)):
             return 0
         holder = min(friends, key=lambda f: distance(self._destination(f), centre))
         proper_side = 1 if self.posts.index(post) < self.posts.index(holder) else -1
@@ -741,10 +856,11 @@ class CommandStaff:
 
     def _destination(self, post: _Post) -> tuple[float, float]:
         """Where a wing will end up, as far as anyone can say."""
-        fixed = self.battlefield.place(post.decision.place)
-        if fixed is None:
+        place = post.decision.place
+        anchor = centurion.anchor(place)
+        if self.battlefield.place(anchor) is None and not anchor.startswith("("):
             return self.env.fighting_position(post.unit_id)
-        return self._in_line((fixed.x, fixed.y), post.slot)
+        return self._in_line(self.locate(place), post.slot)
 
     def _front_of(self, post: _Post) -> tuple[float, float]:
         """The middle of his front rank. Orders place the front rank, so sending

@@ -38,6 +38,7 @@ def test_window_gets_the_battle_and_its_order_is_obeyed():
             if message["type"] == "step":
                 times.append(message["time"])
         assert spoken[0] == {
+            "line": 0,
             "time": spoken[0]["time"],
             "speaker": "You",
             "report": "Everyone attack the enemy",
@@ -81,6 +82,22 @@ def test_the_commander_is_sent_only_when_there_is_one_to_see():
     session.staff.planning = False
     session.staff.general = (-900.0, 0.0)
     assert server.step_message()["commander"] is None
+    server.close()
+
+
+def test_a_plain_yes_is_sent_once_with_the_order_it_answers():
+    server = LiveServer(small_session())
+    staff = server.session.staff
+    staff.send_order("Hold")
+    staff.send_order("Everyone attack the enemy")
+    staff.confirmed.append((1, "Titus"))
+    message = server.step_message()
+    assert [(n["line"], n["report"]) for n in message["log"]] == [
+        (0, "Hold"),
+        (1, "Everyone attack the enemy"),
+    ]
+    assert message["confirmed"] == [{"line": 1, "name": "Titus"}]
+    assert server.step_message()["confirmed"] == []
     server.close()
 
 

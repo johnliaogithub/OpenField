@@ -24,6 +24,8 @@ reversed, mark it and say why; don't delete it.
 | 14 | 2026-12-31 | [The warband charges and fights man by man; Romans keep their ranks](#14-the-warband-charges-and-fights-man-by-man-romans-keep-their-ranks) |
 | 15 | 2026-12-31 | [Chasing a beaten enemy is an order, not a habit](#15-chasing-a-beaten-enemy-is-an-order-not-a-habit) |
 | 16 | 2026-12-31 | [Three levels of command, each speaking only to the next](#16-three-levels-of-command-each-speaking-only-to-the-next) |
+| 17 | 2027-01-01 | [A yes is a tick; only news is words](#17-a-yes-is-a-tick-only-news-is-words) |
+| 18 | 2027-01-01 | [Centurions march to any spot and see only what is near](#18-centurions-march-to-any-spot-and-see-only-what-is-near) |
 
 ## 1. The engine executes orders; it never chooses them
 
@@ -297,9 +299,72 @@ qwen3.8-27b, "Attack and destroy the enemy"), so it shows behaviour, not strengt
 | Titus and six centurions | unfinished at 242 s, quota gone | 215 / 103 | 47 |
 
 Orders and reports travel both steps, and centurions do as Titus says. Titus himself
-commands badly: he changes his mind about one man every 20 to 40 s, sends new orders to hold to
-men already holding, attacks with one or two centuries while the rest watch, and never sends
-anyone round a side.
+changed his mind every 20 to 40 s and repeated orders to hold.
+
+**Letting Titus think** (2027-01-01, Cerebras, same model, seeds 1-6, mean of six):
+
+| Titus | Won | Our dead / theirs | His orders | Questions |
+|---|---|---|---|---|
+| answers at once | 0 | 335 / 212 | 23 | 74 |
+| thinks first, clearer advice | 1 | 297 / 180 | 11 | 56 |
+
+He now keeps to one plan and attacks in pairs, front and side. He loses fewer men but also
+kills fewer, so he isn't clearly better at winning. Clearer advice without thinking
+(three battles) didn't help. Pairs often fight one enemy century for over 100 s without
+breaking it. Why is the next thing to find out.
 
 **Cost.** More questions, about 12 for every simulated minute, and a slower army: an order to a centurion
 passes through two rides.
+
+## 17. A yes is a tick; only news is words
+
+**Choice.** A centurion answers with `obeys` (yes or no) and, apart from it, `news`. A bare
+yes shows in his commander's next prompt and wakes nobody. A refusal, news with the answer to
+an order, or a change he made by himself wakes the commander. Titus answers you the same way:
+a yes is a tick beside your order.
+
+**Instead of** one sentence after every decision, which Titus had to read and you had to skip.
+
+**Why.** Two fields, so that a yes can't hide what came with it. And what matters most
+doesn't rest on anybody mentioning it: the game itself tells Titus when a century is
+beaten, on either side.
+
+**How it measures up.** Cerebras, same model. Titus spoke to you about 21 times a battle
+before, 7 after (six battles). Centurions first filled `news` in 3 answers of 4; told that
+Titus already sees losses and fights, 1 in 6. Titus is asked 17 times a battle, not 24 (two
+battles).
+
+**Changed the same day.** John's left flank fought from 150 s and he first heard of it at
+302 s, nearly lost: told to keep quiet, Titus kept quiet about that too. Now code decides
+what the General must hear: a flank engaged, breaking or lost, an enemy broken. Titus
+words it, and if he leaves it out it is added for him. He speaks of "my left flank", by
+where men stand now and not where they started; code swaps any name that slips through.
+
+**Caught on the march.** A centurion who comes to blows on his way somewhere is asked at once,
+with the numbers on both sides and his note of what he set out to do. Before, nothing asked
+him, and one took 74 s to say he was held up.
+
+**Cost.** News a model forgets to give is lost, unless the game notices it too.
+
+## 18. Centurions march to any spot and see only what is near
+
+**Choice.** A centurion's move is a place, a direction and a distance: "25 m to the left of
+enemy_second", "40 m ahead of here". He is shown centuries within 100 m and those his order
+names, each with whom it fights, which of its sides are open, and what he'd strike from where
+he stands. Changes [3](#3-officers-pick-from-named-places-not-coordinates) for centurions;
+officers with a wing still pick from names.
+
+**Instead of** a `support` action, or pictures for a model that can see.
+
+**Why.** "Help Pullo" used to mean "stand next to Pullo", which is worth nothing. In ten
+fights of two centuries against one: standing beside 44 dead and 350 s, not there at all
+49 and 370 s, striking the side 12 and 128 s. An action for that would mend one case; a spot
+covers helping, flanking and closing gaps. Measuring from an enemy matters because he moves.
+The failures were missing facts and missing moves, which a picture wouldn't have supplied.
+
+**How it measures up.** "Help Pullo against enemy_third" now becomes a march to that
+enemy's side. Two battles: one won, one lost, the same as those two without it, so
+no proof yet that it wins more.
+
+**Found on the way.** A rule sends an idle century to its neighbour's aid (see 6), but
+only within one Cohort, so it was off for lone centuries. It now looks across the Legion.

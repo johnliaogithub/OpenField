@@ -376,6 +376,14 @@ class OpenFieldParallelEnv(ParallelEnv):
 
         parent = self.units[unit.parent] if unit.parent != core.INVALID_UNIT else None
         siblings = [cid for cid in parent.children if cid != unit_id] if parent is not None else []
+        if not siblings and unit.echelon == core.Echelon.Century and parent is not None:
+            # Alone in his Cohort: his neighbours are the Legion's other Centuries.
+            siblings = [
+                cid
+                for cohort in self.units[parent.parent].children
+                if cohort != parent.id
+                for cid in self.units[cohort].children
+            ]
         friendly_units, friendly_mask, _friendly_ids = _unit_rows(
             self.units,
             siblings,
