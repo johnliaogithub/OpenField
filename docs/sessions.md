@@ -34,6 +34,9 @@ is safe; renaming or removing one isn't.
   **Proposed, not sent yet:** `troops`, one name per man in the order of `sides`:
   `legionary`, `archer`, `triarius` or `cavalry`. Without it, or with a name that
   army has no model for, he's drawn as his faction's ordinary man.
+- `commander`: in `welcome` his `name` and `wing`, in `step` his `[x, y]`. Null unless
+  someone stands between the General and the officers (`--chain`), and in `step`
+  also when the General can't see him.
 - `step`, once per simulated second:
   - `soldiers`: base64 of float32, four per man: x, y, state, facing. State: 0
     forming, 1 advancing, 2 throwing, 3 melee, 4 running away, 5 dead, 6 unseen,

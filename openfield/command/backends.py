@@ -12,7 +12,18 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, NamedTuple, Protocol
 
 from openfield.command.battlefield import distance
-from openfield.command.officer import ARRIVED, BESIDE, HERE, WINGS, DecisionRequest, Trigger
+from openfield.command.officer import (
+    ARRIVED,
+    BESIDE,
+    CENTURIONS,
+    HERE,
+    NOTHING,
+    WINGS,
+    DecisionRequest,
+    Officer,
+    Trigger,
+    addressed_wings,
+)
 
 
 class Answer(NamedTuple):
@@ -81,13 +92,15 @@ class ChatBackend:
     def _ask(self, request: DecisionRequest) -> Answer:
         schema = request.schema
         if not self.limit_text_length:
-            free_text = {name: {"type": "string"} for name in ("report", "memory")}
-            properties = schema["properties"] | free_text
+            properties = {
+                name: {key: value for key, value in field.items() if key != "maxLength"}
+                for name, field in schema["properties"].items()
+            }
             schema = schema | {"properties": properties}
         body = {
             "messages": list(request.messages),
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max(request.max_tokens, self.max_tokens),
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "decision", "strict": True, "schema": schema},
@@ -175,6 +188,8 @@ class KeywordBackend:
 
     def _answer(self, request: DecisionRequest) -> dict[str, str]:
         wing = request.officer.wing
+        if request.officer.unit == "cohort":
+            return _pass_on(request)
         if request.trigger is Trigger.LOSSES:
             return {"action": "hold", "place": HERE, "report": "Heavy losses here, General."}
         if request.trigger is Trigger.AWAITED and request.current.place.startswith(BESIDE):
@@ -210,7 +225,7 @@ class KeywordBackend:
             )
             return _attack(request, nearest.label, "Engaging the enemy.")
 
-        text = _part_for(wing, request.officer.name, request.order_text.lower())
+        text = _part_for(request.officer, request.order_text.lower())
         places = request.schema["properties"]["place"]["enum"]
         place = next((p for p in places if p != HERE and re.search(rf"\b{p}\b", text)), None)
         if re.search(r"\b(retreat|withdraw|fall back|pull back)\b", text):
@@ -228,6 +243,17 @@ class KeywordBackend:
         return {"action": "hold", "place": HERE, "report": "Holding here."}
 
 
+def _pass_on(request: DecisionRequest) -> dict[str, str]:
+    """A cohort's commander who adds nothing: the General's words go to whoever they name."""
+    answer = dict.fromkeys(request.schema["properties"], "") | {"wake": NOTHING}
+    if request.trigger is Trigger.ORDER:
+        answer["report"] = "Passing on your order."
+        for century in addressed_wings(request.order_text, CENTURIONS):
+            if century in answer:
+                answer[century] = request.order_text
+    return answer
+
+
 def _attack(request: DecisionRequest, target: str, report: str, beside: str = "") -> dict[str, str]:
     """Straight in, or round to a side first if asked to or a friend has the front."""
     if not beside and f"attack {target}" in {
@@ -241,8 +267,8 @@ def _attack(request: DecisionRequest, target: str, report: str, beside: str = ""
     return {"action": "attack", "place": target, "report": report}
 
 
-def _part_for(wing: str, name: str, text: str) -> str:
+def _part_for(officer: Officer, text: str) -> str:
     """ "left hold, right attack" -> the clause that starts with this wing."""
     clauses = re.split(rf"\b(?=(?:{'|'.join(WINGS)}|center)\b)", text)
-    mine = [c for c in clauses if re.match(rf"{wing}|{name.lower()}", c)]
+    mine = [c for c in clauses if re.match("|".join(officer.called), c)]
     return " ".join(mine) or text

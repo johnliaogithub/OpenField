@@ -5,6 +5,7 @@ import pytest
 pygame = pytest.importorskip("pygame")
 
 from openfield.command.backends import KeywordBackend  # noqa: E402
+from openfield.command.officer import CENTURIONS  # noqa: E402
 from openfield.game import GameSession  # noqa: E402
 from openfield.rendering.command_viewer import PANEL_WIDTH, CommandViewer  # noqa: E402
 
@@ -66,3 +67,14 @@ def test_result_is_drawn_and_orders_stop(viewer):
     press(viewer, pygame.K_RETURN)
     assert len(viewer.session.staff.log) == before
     assert press(viewer, pygame.K_ESCAPE) is False
+
+
+def test_six_centurions_fit_the_panel(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    session = GameSession(KeywordBackend(), seed=1, officers=CENTURIONS)
+    viewer = CommandViewer(session, speed=8.0)
+    session.staff.send_order("Everyone attack")
+    for _ in range(30):
+        viewer.tick(0.1)
+        viewer.draw()
+    pygame.quit()

@@ -37,7 +37,19 @@ GOLD = (190, 146, 58)
 CREAM = (252, 246, 230)
 NIGHT = (36, 30, 24)
 SIDE_COLORS = {PLAYER: (176, 38, 34), ENEMY: (44, 88, 156)}
-OFFICER_COLORS = {"left": (38, 118, 106), "centre": (178, 108, 28), "right": (126, 56, 122)}
+OFFICER_COLORS = {
+    "left": (38, 118, 106),
+    "centre": (178, 108, 28),
+    "right": (126, 56, 122),
+    # Or six centurions, left to right.
+    "first": (38, 118, 106),
+    "second": (178, 108, 28),
+    "third": (126, 56, 122),
+    "fourth": (111, 125, 34),
+    "fifth": (181, 84, 122),
+    "sixth": (79, 96, 112),
+}
+FULL_CARDS = 3  # with more officers than this, each gets a smaller card
 ACTION_COLORS = {"attack": (214, 60, 40), "retreat": (226, 222, 206)}
 MOVE_COLOR = (250, 212, 110)
 LOW, FAIR, GOOD = (196, 62, 44), (212, 152, 44), (98, 142, 66)
@@ -442,8 +454,11 @@ class CommandViewer:
         pygame.draw.rect(self.screen, PARCHMENT, panel)
         pygame.draw.line(self.screen, GOLD, panel.topleft, panel.bottomleft, 3)
         top = self._draw_header(panel.left + 18, 14, panel.width - 34)
-        for post in self.session.staff.posts:
-            top = self._draw_officer(post, pygame.Rect(panel.left + 14, top, panel.width - 26, 88))
+        posts = self.session.staff.posts
+        small = len(posts) > FULL_CARDS
+        draw, tall = (self._draw_small_officer, 44) if small else (self._draw_officer, 88)
+        for post in posts:
+            top = draw(post, pygame.Rect(panel.left + 14, top, panel.width - 26, tall))
         box_top = self._draw_input()
         self._draw_log(top + 4, box_top - 10)
 
@@ -499,13 +514,38 @@ class CommandViewer:
         half = (width - 12) // 2
         for offset, label, value in ((0, f"{fit} men", share), (half + 12, "spirits", morale)):
             meter = pygame.Rect(left + offset, box.bottom - 11, half, 4)
-            tint = GOOD if value > 0.66 else FAIR if value > 0.35 else LOW
-            pygame.draw.rect(self.screen, LINE, meter, border_radius=2)
-            filled = (meter.x, meter.y, round(half * min(1.0, value)), meter.height)
-            pygame.draw.rect(self.screen, tint, filled, border_radius=2)
+            self._draw_meter(meter, value)
             caption = self.small.render(label, True, FAINT)
             self.screen.blit(caption, (meter.left, meter.top - 18))
         return box.bottom + 7
+
+    def _draw_small_officer(self, post, box: pygame.Rect) -> int:
+        stats, fit = self.session.env.unit_stats(post.unit_id), self._fit(post.unit_id)
+        pygame.draw.rect(self.screen, CARD, box, border_radius=8)
+        pygame.draw.rect(self.screen, LINE, box, 1, border_radius=8)
+        medal = (box.left + 20, box.centery)
+        color = OFFICER_COLORS[post.officer.wing] if fit else FAINT
+        pygame.draw.circle(self.screen, color, medal, 13)
+        pygame.draw.circle(self.screen, GOLD, medal, 13, 2)
+        letter = self.small.render(post.officer.name[0], True, CREAM)
+        self.screen.blit(letter, letter.get_rect(center=medal))
+        self._put(post.officer.name, (box.left + 42, box.top + 4), self.text, INK)
+        self._put(f"{fit} men", (box.left + 42, box.top + 24), self.small, FAINT)
+        left = box.left + 124
+        doing = self.session.staff.doing(post) if fit else "His men are gone"
+        rows = self._wrap(doing, self.small, box.right - 8 - left)
+        self._put(rows[0] + ("..." if len(rows) > 1 else ""), (left, box.top + 6), self.small, INK)
+        half = (box.right - 12 - left - 12) // 2
+        values = (fit / max(1, stats.total), stats.morale_sum / max(1, stats.alive) if fit else 0.0)
+        for offset, value in zip((0, half + 12), values, strict=True):
+            self._draw_meter(pygame.Rect(left + offset, box.bottom - 12, half, 4), value)
+        return box.bottom + 4
+
+    def _draw_meter(self, meter: pygame.Rect, value: float) -> None:
+        tint = GOOD if value > 0.66 else FAIR if value > 0.35 else LOW
+        pygame.draw.rect(self.screen, LINE, meter, border_radius=2)
+        filled = (meter.x, meter.y, round(meter.width * min(1.0, value)), meter.height)
+        pygame.draw.rect(self.screen, tint, filled, border_radius=2)
 
     def _put(self, text: str, at: tuple[int, int], font, color) -> None:
         self.screen.blit(font.render(text, True, color), at)

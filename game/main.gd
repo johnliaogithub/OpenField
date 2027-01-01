@@ -5,7 +5,10 @@ extends Node3D
 const QUALITIES := ["low", "medium", "high"]
 const SPEEDS := [1.0, 2.0, 4.0, 8.0]
 const HOME := {"focus": Vector3(0, 0, -78), "turn": 0.0, "tilt": 0.66, "far": 255.0}
-const OFFICER_COLORS := [Color("26766a"), Color("b26c1c"), Color("7e387a")]
+## In the order they stand, left to right: three officers, or six centurions.
+const OFFICER_COLORS := [
+	Color("26766a"), Color("b26c1c"), Color("7e387a"), Color("6f7d22"), Color("b5547a"), Color("4f6070"),
+]
 const MOST_WAITING := 3
 const TILT_RANGE := Vector2(0.12, 1.45)
 const FAR_RANGE := Vector2(5.0, 420.0)
@@ -27,6 +30,7 @@ var quality := 0  # an index into QUALITIES
 
 var _seen := HOME.duplicate()
 var _places := []
+var _commander := {}  # his name and wing, if someone stands between you and the officers
 var _officers := []
 var _step_seconds := 1.0
 var _over := false
@@ -91,6 +95,10 @@ func _build(welcome: Dictionary) -> void:
 		by_wing[_officers[i].wing] = OFFICER_COLORS[i]
 		by_any[_officers[i].wing] = OFFICER_COLORS[i]
 		by_any[_officers[i].name] = OFFICER_COLORS[i]
+	if welcome.get("commander"):
+		_commander = welcome.commander
+		by_wing[_commander.wing] = Hud.GOLD
+		by_any[_commander.name] = Hud.GOLD
 	for part: Node in [field, army, effects, hud]:
 		add_child(part)
 	field.build(welcome, quality)
@@ -249,6 +257,9 @@ func _show_tags() -> void:
 			# From the saddle he judges their strength by eye.
 			var strength: float = -1.0 if ride and ride.mode != FirstPerson.PLANNING else post.men / post.total
 			_tag(tags, post.x, post.y, 9.0, _officers[i].name, OFFICER_COLORS[i].lightened(0.25), strength)
+	var commander := effects.commander()
+	if commander and (not ride or ride.names({"x": commander.spot.x, "y": commander.spot.y})):
+		_tag(tags, commander.spot.x, commander.spot.y, 5.5, _commander.name, Hud.GOLD.lightened(0.35), -1.0)
 	for enemy: Dictionary in shown.enemies:
 		if enemy.men > 0:
 			_tag(tags, enemy.x, enemy.y, 9.0, "", Color("5b8ee0"), enemy.men / enemy.total)

@@ -43,6 +43,18 @@ and uses only the model you name. If every model is over its limit for more
 than 10 seconds, the log says so and the officer keeps doing what he was doing. To add a service, add it to `HOSTED` in
 `openfield/command/providers.py`.
 
+### Who you command
+
+| Option | You give orders to | Questions to the model in a battle |
+|---|---|---|
+| (none) | three officers, two centuries each | about 20 |
+| `--centurions` | six centurions, one century each | about 35 |
+| `--chain` | Titus, who commands the six centurions | 47 in the first 4 minutes, not measured to the end |
+
+The last two need `--view 3d`. The enemy and the starting line are the same in all
+three. With `--chain`, name what you want done, not who does it: Titus decides that.
+What he and his centurions said to each other is printed when the window closes.
+
 You command Marcus (left, cautious), Titus (centre, dutiful) and Gaius (right,
 bold). Places: riverbank, hill, farm, camp. Places are labels for now: a hill
 gives no advantage and the river can be walked through.
@@ -292,7 +304,9 @@ classDiagram
     ScriptedEnemy --> EnemySetup : follows
     GameSession *-- LineCenturionPolicy
     GameSession *-- OpenFieldParallelEnv
-    CommandStaff o-- "3" Officer
+    CommandStaff o-- "3 or 6" Officer
+    CommandStaff <|-- CohortStaff : --chain
+    CohortStaff o-- "1" Officer : commander
     CommandStaff --> Battlefield : looks up places
     CommandStaff ..> DecisionRequest : builds
     CommandStaff --> Backend : asks
@@ -324,6 +338,29 @@ sequenceDiagram
     Note over Staff: a second rider brings the report back
     Staff-->>Player: Marcus: "On our way"
 ```
+
+## The same with three levels (`--chain`)
+
+```mermaid
+sequenceDiagram
+    actor Player
+    participant Titus as Titus (CohortStaff)
+    participant Pullo as Six centurions (CommandStaff)
+    participant Env as Env and engine
+    Player->>Titus: rider: "Destroy them, your way"
+    Note over Titus: one answer holds an order, or silence, for each century
+    Titus->>Pullo: riders: "Attack enemy_second head on"
+    Titus-->>Player: rider: his own report
+    Pullo->>Env: each picks an action and a place
+    Pullo-->>Titus: riders: their reports, which the General never hears
+    Note over Pullo: may act alone on contact, losses or an alarm
+    Pullo-->>Titus: what they did alone, at most every 20 s
+    Titus->>Pullo: new orders, if he wants any
+```
+
+Titus rides in the middle of the centuries he has left. He is asked on your order, first
+contact, heavy losses, his own timer, and when centurions have acted alone. Code:
+`openfield/command/cohort.py`.
 
 ## What an officer is doing
 

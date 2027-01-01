@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 from openfield.command.enemy import PLANS, EnemySetup
+from openfield.command.officer import CENTURIONS, COMMANDER, ROSTER
 from openfield.command.providers import SetupError, add_arguments, connect
 from openfield.game import GameSession
 
@@ -47,7 +48,19 @@ def main() -> None:
     parser.add_argument(
         "--first-person", action="store_true", help="ride the field yourself, in the mist (3D only)"
     )
+    parser.add_argument(
+        "--centurions", action="store_true", help="six AI centurions, no officers (3D only)"
+    )
+    parser.add_argument(
+        "--chain",
+        action="store_true",
+        help="you command Titus, and he commands six AI centurions (3D only)",
+    )
     args = parser.parse_args()
+    if args.chain and args.view != "3d":
+        parser.error("--chain needs --view 3d")
+    if args.centurions and args.view != "3d":
+        parser.error("--centurions needs --view 3d")
     if args.first_person and args.view != "3d":
         parser.error("--first-person needs --view 3d")
     speed = args.speed or (2.0 if args.first_person else 4.0)
@@ -65,6 +78,8 @@ def main() -> None:
         soldiers_per_century=args.soldiers,
         record_to=args.record,
         planning=args.first_person,
+        officers=CENTURIONS if args.centurions or args.chain else ROSTER,
+        commander=COMMANDER if args.chain else None,
     )
     if args.view == "3d":
         from openfield.rendering import live_server
@@ -78,6 +93,10 @@ def main() -> None:
 
         CommandViewer(session, speed=speed).run()
     session.staff.finish()
+    if args.chain:
+        print("What was said inside the cohort:")
+        for line in session.staff.inner_log:
+            print(f"{line.time:4.0f}s {line.speaker}: {line.text}")
     if session.result:
         print(f"{session.result}. The enemy's plan: {session.enemy_setup.title}. Seed {seed}.")
 

@@ -73,9 +73,9 @@ described in `docs/command.md`.
   the whole game running on a player's own machine.
 - **Game speed choices** suited to slower and faster typists.
 - **Officers that see the map** (a vision model) instead of a text summary.
-- **Language models below the officers**, down to Centurions. Today they follow
-  rules, including helping the Cohort's other Century. Six Centurions a side is
-  too many calls for free hosted models; this needs a small local one.
+- **Three levels of command in every battle.** `--chain` has one officer over six AI
+  centurions. Still open: several cohorts, an enemy with a chain of his own, the 2D
+  window, and a model that is free and fast enough for it.
 - **Places that matter**: high ground, a river that has to be crossed.
 - **Real coordination between officers.** Today each officer is just told what
   his friends are attacking, so piling onto a friend counts as his own mistake.

@@ -103,7 +103,8 @@ class ScriptedEnemy:
     def __init__(self, env: OpenFieldParallelEnv, setup: EnemySetup) -> None:
         self.setup = setup
         self._env = env
-        self._units = {FACTION: wing_units(env, FACTION), PLAYER: wing_units(env, PLAYER)}
+        self._units = wing_units(env, FACTION)
+        self._groups = {FACTION: {w: [u] for w, u in self._units.items()}, PLAYER: thirds(env)}
         self._posts = dict(zip(WINGS, setup.spots(), strict=True))
         self._facing = dict.fromkeys(WINGS, math.pi)
         self._charging: set[str] = set()  # wings that have finished going round
@@ -120,11 +121,15 @@ class ScriptedEnemy:
         return self._env.world.tick * self._env.dt
 
     def _men(self, faction: int, wing: str) -> int:
-        stats = self._env.unit_stats(self._units[faction][wing])
-        return stats.alive - stats.routing
+        return sum(self._standing(u) for u in self._groups[faction][wing])
 
     def _at(self, faction: int, wing: str) -> Spot:
-        return self._env.fighting_position(self._units[faction][wing])
+        """Where it is; for a third of an army of Centuries, where its strongest one is."""
+        return self._env.fighting_position(max(self._groups[faction][wing], key=self._standing))
+
+    def _standing(self, unit_id: int) -> int:
+        stats = self._env.unit_stats(unit_id)
+        return stats.alive - stats.routing
 
     def _living(self, faction: int) -> list[str]:
         return [w for w in WINGS if self._men(faction, w) > 0]
@@ -147,10 +152,10 @@ class ScriptedEnemy:
             return {}
         if self._first_blood is None and any(self._fighting(w) for w in wings):
             self._first_blood = self._now
-        cohorts = sorted(self._units[FACTION].values())
+        cohorts = sorted(self._units.values())
         actions = {}
         for wing in wings:
-            index = cohorts.index(self._units[FACTION][wing])
+            index = cohorts.index(self._units[wing])
             agent = make_agent_id(core.Echelon.Cohort, FACTION, index)
             actions[agent] = self._carry_out(wing, self._decide(wing))
         return actions
@@ -275,6 +280,14 @@ class ScriptedEnemy:
             self._weakest = min(self._living(PLAYER), key=lambda w: self._men(PLAYER, w))
         inside = BESIDE[1] if self._weakest == WINGS[0] else BESIDE[0]
         return Move(target=self._weakest, side=inside)
+
+
+def thirds(env: OpenFieldParallelEnv) -> dict[str, list[int]]:
+    """The player's Cohorts as he sees them: left, centre and right."""
+    cohorts = [u for u in env.units if u.echelon == core.Echelon.Cohort and u.faction_id == PLAYER]
+    cohorts.sort(key=lambda u: -u.y)
+    size = len(cohorts) // len(WINGS)
+    return {w: [u.id for u in cohorts[i * size : (i + 1) * size]] for i, w in enumerate(WINGS)}
 
 
 @dataclass(frozen=True)

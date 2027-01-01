@@ -142,6 +142,7 @@ class LiveServer:
 
     def welcome(self) -> dict:
         field = self.session.battlefield
+        commander = getattr(self.session.staff, "commander", None)  # only with --chain
         return {
             "type": "welcome",
             "sides": self._sides.tolist(),
@@ -159,6 +160,7 @@ class LiveServer:
             "officers": [
                 {"name": p.officer.name, "wing": p.officer.wing} for p in self.session.staff.posts
             ],
+            "commander": commander and {"name": commander.name, "wing": commander.wing},
         }
 
     def step_message(self) -> dict:
@@ -201,11 +203,23 @@ class LiveServer:
                 }
                 for r in riders
             ],
+            "commander": self._commander_at(),
             "log": self._new_log(),
             "fighting": fighting,
             "result": session.result,
             "enemy_plan": session.enemy_setup.title if session.result else "",
         }
+
+    def _commander_at(self) -> tuple[float, float] | None:
+        """Where the officer above the centurions rides, if the General can see him."""
+        session, staff = self.session, self.session.staff
+        if getattr(staff, "commander", None) is None:
+            return None
+        if not any(staff.strength(post.unit_id).men for post in staff.posts):
+            return None
+        spot = staff._superior_at()
+        hidden = self.first_person and not staff.planning and session.result is None
+        return None if hidden and not staff.in_sight(spot, MARGIN_M) else spot
 
     def _seen(self, columns: np.ndarray) -> np.ndarray:
         """Which soldiers the General can see. Before the battle he also has his

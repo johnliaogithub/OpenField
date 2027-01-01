@@ -11,6 +11,8 @@ const MOST_STAINS := 6000
 const MOST_STUCK := 1500
 const DROPS := 26  # in one spray
 const ARROWS := {"attack": Color(0.95, 0.22, 0.12), "retreat": Color(0.92, 0.92, 0.86), "pursue": Color(1.0, 0.45, 0.10)}
+const COMMANDER := "commander"  # his key among the runners
+const COMMANDER_SPEED := 9.0  # metres a second: his place jumps when a century is lost
 const TOO_NEAR := 5.0  # metres: a messenger beside the General would fill the view
 const MOVING := Color(1.0, 0.80, 0.28)
 
@@ -33,6 +35,8 @@ var _standards: Array[Node3D] = []
 var _runners := {}  # wing + direction -> Horse
 var _routes := {}  # the same -> [where he was, where he's going, metres a second]
 var _colors := {}
+var _commander_color: Color
+var _step_seconds := 1.0
 var _horses := 0  # so their coats take turns
 
 
@@ -40,6 +44,9 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 	_field = field
 	_army = army
 	_colors = colors
+	_step_seconds = welcome.seconds_per_step
+	if welcome.get("commander"):
+		_commander_color = colors[welcome.commander.wing]
 	var shaft := CylinderMesh.new()
 	shaft.top_radius = 0.012
 	shaft.bottom_radius = 0.02
@@ -63,8 +70,6 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 		arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(arrow)
 		_arrows.append(arrow)
-	for i in 3:
-		_standards.append(_standard(Army.TEAM[1], 7.5))
 	var own := _standard(Army.TEAM[0], 11.0)
 	own.position = field.at(welcome.headquarters[0] - 3.0, welcome.headquarters[1] + 5.0)  # clear of the General
 
@@ -180,7 +185,7 @@ func step(message: Dictionary, seconds_shown: float) -> void:
 				_flying.append([by, int(event[1]), -_army.shoot(by, delay), _army.is_archer(by)])
 		elif int(event[2]) == 1 or randf() < SHOWN_HITS:
 			_wound(int(event[0]), int(event[1]), int(event[2]) == 1, delay)
-	_send_runners(message.riders, seconds_shown)
+	_send_runners(message.riders, message.get("commander"), seconds_shown)
 	for i in message.posts.size():
 		_draw_arrow(_arrows[i], message.posts[i])
 
@@ -214,6 +219,8 @@ func show_at(message: Dictionary, delta: float, eye: Vector3) -> void:
 		paint.set_shader_parameter("now", _clock)
 	_show_flying(delta)
 	var units: Array = message.posts + message.enemies
+	while _standards.size() < units.size():  # the enemy's, once we know how many he has
+		_standards.append(_standard(Army.TEAM[1], 7.5))
 	for i in _standards.size():
 		_standards[i].visible = i < units.size() and units[i].men > 0 and units[i].get("seen", true)
 		if not _standards[i].visible:
@@ -292,15 +299,25 @@ func _draw_arrow(arrow: MeshInstance3D, post: Dictionary) -> void:
 	arrow.material_override.set_shader_parameter("tint", ARROWS.get(post.action, MOVING))
 
 
-## A new second of battle: where each messenger rides next.
-func _send_runners(riders: Array, seconds_shown: float) -> void:
+## A new second of battle: where each messenger, and the officers' commander, rides next.
+func _send_runners(riders: Array, commander: Variant, seconds_shown: float) -> void:
 	var seen := {}
+	if commander != null:
+		seen[COMMANDER] = true
+		var place := Vector2(commander[0], commander[1])
+		if not _runners.has(COMMANDER):
+			_runners[COMMANDER] = _runner(_commander_color, true)
+			_routes[COMMANDER] = [place, place, 0.0]
+			_runners[COMMANDER].stand(_field, place, 0.0)
+		var at: Vector2 = _routes[COMMANDER][1]
+		var next := at.move_toward(place, COMMANDER_SPEED * _step_seconds)
+		_routes[COMMANDER] = [at, next, at.distance_to(next) / seconds_shown]
 	for rider: Dictionary in riders:
 		var key: String = "%s %s %s" % [rider.wing, rider.outbound, rider.left]
 		seen[key] = true
 		var spot := Vector2(rider.x, rider.y)
 		if not _runners.has(key):
-			_runners[key] = _runner(_colors[rider.wing])
+			_runners[key] = _runner(_colors.get(rider.wing, Hud.GOLD))
 			_routes[key] = [spot, spot, 0.0]
 			_runners[key].stand(_field, spot, 0.0 if rider.outbound else PI)
 		var from: Vector2 = _routes[key][1]
@@ -327,10 +344,19 @@ func _show_runners(delta: float, eye: Vector3) -> void:
 		horse.visible = horse.position.distance_to(eye) > TOO_NEAR
 
 
-func _runner(color: Color) -> Horse:
+## {"spot": where he is in the battle}, or empty if he isn't shown.
+func commander() -> Dictionary:
+	if not _runners.has(COMMANDER):
+		return {}
+	var at: Vector3 = _runners[COMMANDER].position
+	return {"spot": Vector2(-at.z, -at.x)}
+
+
+func _runner(color: Color, commands := false) -> Horse:
 	_horses += 1
 	var horse := Horse.new(_horses, color.darkened(0.55))
-	horse.carry(Army.wears([SoldierModel.Part.HELMET]))
+	const Part := SoldierModel.Part
+	horse.carry(Army.wears([Part.HELMET, Part.CREST_WIDE, Part.CLOAK] if commands else [Part.HELMET]))
 	add_child(horse)
 	var flag := _standard(color, 4.6)
 	flag.reparent(horse, false)

@@ -26,8 +26,8 @@ COMMANDED_ECHELONS = [core.Echelon.Legion, core.Echelon.Century]
 @dataclass(frozen=True)
 class ScenarioSpec:
     factions: int = 2
-    cohorts_per_faction: int = 2
-    centuries_per_cohort: int = 2
+    cohorts_per_faction: int | tuple[int, ...] = 2  # the same for all, or one number each
+    centuries_per_cohort: int | tuple[int, ...] = 2
     soldiers_per_century: int = 8
     faction_spacing: float = 80.0  # meters between each faction's starting Legion anchor
     seed: int = 0
@@ -46,6 +46,10 @@ def resolve_faction_configs(spec: ScenarioSpec) -> list[FactionConfig]:
     return [FactionConfig(name=f"faction_{i}") for i in range(spec.factions)]
 
 
+def _for_faction(count: int | tuple[int, ...], faction_index: int) -> int:
+    return count if isinstance(count, int) else count[faction_index]
+
+
 def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
     """Builds a symmetric multi-faction battle and returns (world, agent_id
     -> unit_id) covering every commanded echelon (Legion and Century)."""
@@ -55,6 +59,8 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
 
     for faction_index in range(spec.factions):
         config = faction_configs[faction_index % len(faction_configs)]
+        cohorts = _for_faction(spec.cohorts_per_faction, faction_index)
+        centuries = _for_faction(spec.centuries_per_cohort, faction_index)
         soldier_class = world.register_soldier_class(config.soldier_class.to_engine())
 
         faction = world.add_faction()
@@ -67,7 +73,7 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
             legion,
             core.FormationType.Line,
             1,
-            spec.cohorts_per_faction,
+            cohorts,
             config.formation.legion_rank_spacing,
             config.formation.legion_file_spacing,
             legion_anchor,
@@ -79,7 +85,7 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
         legion_formation = world.unit(legion).formation
 
         century_index = 0
-        for cohort_index in range(spec.cohorts_per_faction):
+        for cohort_index in range(cohorts):
             spots = spec.cohort_spots[faction_index] if spec.cohort_spots else None
             cohort_anchor = (
                 core.Vec2(*spots[cohort_index])
@@ -95,7 +101,7 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
                 cohort,
                 core.FormationType.Line,
                 1,
-                spec.centuries_per_cohort,
+                centuries,
                 config.formation.cohort_rank_spacing,
                 config.formation.cohort_file_spacing,
                 cohort_anchor,
@@ -103,7 +109,7 @@ def build_world(spec: ScenarioSpec) -> tuple[core.World, dict[str, int]]:
             )
             cohort_formation = world.unit(cohort).formation
 
-            for local_index in range(spec.centuries_per_cohort):
+            for local_index in range(centuries):
                 century_anchor = cohort_formation.slot_world_position(0, local_index)
                 century = world.add_unit(faction, core.Echelon.Century, cohort)
                 agent_to_unit[make_agent_id(core.Echelon.Century, faction_index, century_index)] = (

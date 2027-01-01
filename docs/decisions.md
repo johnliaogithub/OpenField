@@ -20,6 +20,10 @@ reversed, mark it and say why; don't delete it.
 | 10 | 2026-12-30 | [Holding and attacking are different ways to stand](#10-holding-and-attacking-are-different-ways-to-stand) |
 | 11 | 2026-12-30 | [Men with no way out fight](#11-men-with-no-way-out-fight) |
 | 12 | 2026-12-30 | [The enemy follows a secret plan, by rule](#12-the-enemy-follows-a-secret-plan-by-rule) |
+| 13 | 2026-12-31 | [The General is on the field and sees 120 m](#13-the-general-is-on-the-field-and-sees-120-m) |
+| 14 | 2026-12-31 | [The warband charges and fights man by man; Romans keep their ranks](#14-the-warband-charges-and-fights-man-by-man-romans-keep-their-ranks) |
+| 15 | 2026-12-31 | [Chasing a beaten enemy is an order, not a habit](#15-chasing-a-beaten-enemy-is-an-order-not-a-habit) |
+| 16 | 2026-12-31 | [Three levels of command, each speaking only to the next](#16-three-levels-of-command-each-speaking-only-to-the-next) |
 
 ## 1. The engine executes orders; it never chooses them
 
@@ -92,6 +96,8 @@ about 100 a day per model.
 **Cost.** Small models sometimes set pointless alarms.
 
 ## 6. Models for officers, rules for everyone below
+
+*Partly replaced by [16](#16-three-levels-of-command-each-speaking-only-to-the-next): centurions can be models too, as an option.*
 
 **Choice.** Three officers a side can be models. Centurions follow rules, even
 when they show judgement, such as swinging into the side of an enemy who is
@@ -263,3 +269,37 @@ from rallying, but tires and scatters yours and leaves a hole in the line.
 **How it measures up.** 18 battles against each enemy, keyword officers, with Gaius
 chasing and not: enemies killed while running went from 6 to 12 a battle against
 Romans and 7 to 9 against the warband. Wins hardly changed (3 to 4, 10 to 11).
+
+## 16. Three levels of command, each speaking only to the next
+
+**Choice.** With `--chain`, you give orders to one officer, and he gives them to six
+centurions. All seven are models. Every step is a rider carrying a sentence; nobody
+sees another's plan. Centurions share one character, so what they do differently comes from
+where they stand. The rules of 6 still run under them as reflexes.
+
+**Instead of** one model that moves all six centuries directly, or centurions who
+answer to you (`--centurions`, still there).
+
+**Why.** Misunderstanding, delay and initiative are the game, and each step adds some.
+It also scales: a bigger army adds officers, not work for the player.
+
+**How it's built.** The commander answers for the whole cohort at once, with one line per
+century, so he costs one question and not six. What centurions do alone reaches him
+at most every 20 s, or he and they would set each other off without end.
+
+**How it measures up.** One battle only, against Romans who gang up (seed 1,
+qwen3.8-27b, "Attack and destroy the enemy"), so it shows behaviour, not strength:
+
+| Who commands | Result | Our dead / theirs | Questions |
+|---|---|---|---|
+| three officers | lost at 432 s | 350 / 114 | 18 |
+| six centurions | lost at 413 s | 345 / 242 | 34 |
+| Titus and six centurions | unfinished at 242 s, quota gone | 215 / 103 | 47 |
+
+Orders and reports travel both steps, and centurions do as Titus says. Titus himself
+commands badly: he changes his mind about one man every 20 to 40 s, sends new orders to hold to
+men already holding, attacks with one or two centuries while the rest watch, and never sends
+anyone round a side.
+
+**Cost.** More questions, about 12 for every simulated minute, and a slower army: an order to a centurion
+passes through two rides.

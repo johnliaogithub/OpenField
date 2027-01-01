@@ -8,6 +8,7 @@ from pathlib import Path
 from openfield import _openfield_core as core
 from openfield.command.backends import Backend
 from openfield.command.battlefield import RIVER_FIELD, Battlefield
+from openfield.command.cohort import CohortStaff
 from openfield.command.enemy import EnemySetup, ScriptedEnemy
 from openfield.command.officer import ROSTER, WINGS, Officer
 from openfield.command.staff import CommandStaff
@@ -19,6 +20,7 @@ from openfield.scenario import ScenarioSpec
 TICKS_PER_STEP = 5  # one second: officers' orders and Centurions react at this rate
 DEFEAT_FRACTION = 0.25  # a side with fewer men than this still fighting has lost
 PLAYER, ENEMY = 0, 1
+CENTURY_SPOTS = tuple((0.0, y) for y in (58.5, 41.5, 8.5, -8.5, -41.5, -58.5))
 
 
 class GameSession:
@@ -35,17 +37,23 @@ class GameSession:
         record_to: Path | None = None,
         enemy: EnemySetup | None = None,
         planning: bool = False,
+        commander: Officer | None = None,
     ) -> None:
         """`enemy` is his plan and starting line; by default the seed picks both.
         With `planning`, time stands still until begin(), while officers answer
-        the opening orders."""
+        the opening orders. With officer.CENTURIONS as `officers`, each Century of
+        the player's has its own AI and starts where it would under the usual three. A
+        `commander` (officer.COMMANDER) takes the player's orders and gives them theirs."""
         self.enemy_setup = enemy or EnemySetup.pick(seed)
+        alone = officers[0].unit == "century"
         self.env = OpenFieldParallelEnv(
             ScenarioSpec(
-                cohorts_per_faction=len(WINGS),
-                centuries_per_cohort=2,
+                # The engine gives orders to Cohorts, so a Century with its own AI
+                # is a Cohort of one.
+                cohorts_per_faction=(len(officers), len(WINGS)),
+                centuries_per_cohort=(1 if alone else 2, 2),
                 soldiers_per_century=soldiers_per_century,
-                cohort_spots=(None, self.enemy_setup.spots()),
+                cohort_spots=(CENTURY_SPOTS if alone else None, self.enemy_setup.spots()),
                 faction_names=("roman_legion", enemy_faction),
                 command_cohorts=True,
             ),
@@ -54,15 +62,17 @@ class GameSession:
         )
         self._observations, _infos = self.env.reset(seed=seed)
         self.battlefield = battlefield
-        self.staff = CommandStaff(
-            self.env,
-            battlefield,
-            officers,
-            backend,
-            faction=PLAYER,
-            wait_for_model=wait_for_model,
-            record_to=record_to,
-            planning=planning,
+        settings = {
+            "faction": PLAYER,
+            "wait_for_model": wait_for_model,
+            "record_to": record_to,
+            "planning": planning,
+        }
+        everyone = (self.env, battlefield, officers, backend)
+        self.staff = (
+            CohortStaff(*everyone, commander=commander, **settings)
+            if commander
+            else CommandStaff(*everyone, **settings)
         )
         self._enemy = ScriptedEnemy(self.env, self.enemy_setup)
         policies = [

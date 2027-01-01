@@ -7,6 +7,7 @@ import threading
 
 import numpy as np
 from openfield.command.backends import KeywordBackend
+from openfield.command.officer import CENTURIONS, COMMANDER
 from openfield.game import GameSession
 from openfield.rendering.live_server import SPEED_RANGE, LiveServer
 
@@ -57,6 +58,29 @@ def test_bad_input_is_limited():
     assert server.session.staff.log == []
     server.handle({"order": "hold " * 200})
     assert len(server.session.staff.log[0].text) == 200
+    server.close()
+
+
+def test_the_commander_is_sent_only_when_there_is_one_to_see():
+    plain = LiveServer(small_session())
+    assert plain.welcome()["commander"] is None
+    assert plain.step_message()["commander"] is None
+    plain.close()
+
+    session = GameSession(
+        KeywordBackend(),
+        seed=1,
+        soldiers_per_century=10,
+        officers=CENTURIONS,
+        commander=COMMANDER,
+        planning=True,
+    )
+    server = LiveServer(session, first_person=True)
+    assert server.welcome()["commander"] == {"name": "Titus", "wing": "cohort"}
+    assert server.step_message()["commander"] is not None  # planning: all in view
+    session.staff.planning = False
+    session.staff.general = (-900.0, 0.0)
+    assert server.step_message()["commander"] is None
     server.close()
 
 

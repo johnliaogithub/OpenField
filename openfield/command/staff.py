@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -41,8 +40,12 @@ from openfield.command.officer import (
     Officer,
     Situation,
     Trigger,
+    addressed_wings,
     build_request,
+    force_name,
+    in_words,
     is_at_enemy,
+    is_friend,
     parse_decision,
     sensible,
 )
@@ -59,6 +62,20 @@ AT_ENEMY_M = 14.0
 BESIDE_M = 35.0  # room for one Cohort in the line: wings sharing a place stand this far apart
 CROWDED_M = 25.0  # a spot this close to a friend is taken
 ARRIVED_M = 8.0
+
+
+@dataclass(frozen=True)
+class Room:
+    """Distances that depend on how big a force one officer has."""
+
+    beside: float  # friends sharing a place stand this far apart
+    crowded: float  # a spot this close to a friend is taken
+    flank: float  # how far out from an enemy's middle the ground beside him is
+
+
+WING_ROOM = Room(BESIDE_M, CROWDED_M, FLANK_OUT_M)
+CENTURY_ROOM = Room(17.0, 12.0, 26.0)  # just outside line_centurion.FIGHT_M
+
 WAKE_GAP_S = 10.0  # an officer's own alarms never ring sooner than this after he decides
 ALREADY_THERE_WAKE = "after_30_seconds"
 FIGHTING_SHARE = 0.05  # of a wing's men in melee, for friends to call it fighting
@@ -95,6 +112,7 @@ class Rider:
     action: str = ""  # with a report: the decision it describes
     news: Report | None = None  # with a report: how the wing stood when he left
     moved_at: float = 0.0
+    unasked: bool = False  # with a report: he acted without an order
 
 
 @dataclass
@@ -144,25 +162,9 @@ class LogLine:
         return f"{self.report} [{self.action}]" if self.action else self.report
 
 
-def addressed_wings(text: str, officers: tuple[Officer, ...]) -> list[str]:
-    """Who a rider is sent to: every officer the order names, or all of them
-    if it names nobody. Someone who is only where the others are going
-    ("Gaius, support Titus", "move to Titus") gets no rider. It's a rough
-    sort -- each officer still judges for himself which part is his."""
-    lowered = text.lower().replace("center", "centre")
-    if re.search(r"\b(all|everyone|everybody|whole army)\b", lowered):
-        return [o.wing for o in officers]
-    who = "|".join(name for o in officers for name in (o.wing, o.name.lower()))
-    helped = (
-        r"\b(support|help|join|follow|reinforce|relieve|cover|protect|to|towards?|with|beside|near"
-        rf"|behind|at|of)\s+(the\s+)?({who})\b"
-    )
-    lowered = re.sub(helped + rf"(\s+on\s+the\s+({who})\b)?", " ", lowered)
-    named = [o.wing for o in officers if re.search(rf"\b({o.wing}|{o.name.lower()})\b", lowered)]
-    return named or [o.wing for o in officers]
-
-
 class CommandStaff:
+    superior = "the General"  # who the officers answer to, in their prompts
+
     def __init__(
         self,
         env: OpenFieldParallelEnv,
@@ -182,8 +184,10 @@ class CommandStaff:
         self.wait_for_model = wait_for_model
         self.record_to = record_to
         self.facing = 0.0 if faction == 0 else math.pi
-        self.own_ids = wing_units(env, faction)
-        self.enemy_ids = wing_units(env, 1 - faction)
+        names = tuple(o.wing for o in officers)
+        self.own_ids = wing_units(env, faction, names)
+        self.enemy_ids = wing_units(env, 1 - faction, names)
+        self.room = WING_ROOM if officers[0].unit == "wing" else CENTURY_ROOM
         self.posts = [
             _Post(o, make_agent_id(core.Echelon.Cohort, faction, i), self.own_ids[o.wing])
             for o in officers
@@ -235,22 +239,34 @@ class CommandStaff:
                 continue
             if self._force("", post.unit_id).men == 0:
                 self.log.append(
-                    LogLine(self.now, "Staff", f"The {post.officer.wing} wing is gone, General.")
+                    LogLine(
+                        self.now,
+                        "Staff",
+                        f"The {post.officer.label.replace('_', ' ')} is gone, General.",
+                    )
                 )
                 continue
-            arrives = self.now + self._ride_time(post)
-            self.riders.append(
-                Rider(
-                    post.officer.wing,
-                    text,
-                    self.now,
-                    arrives,
-                    outbound=True,
-                    start=self.general,
-                    position=self.general,
-                )
+            self._send_to(post, text)
+
+    def _send_to(self, post: _Post, text: str) -> None:
+        """An order leaves for this officer, who starts thinking at once (see above)."""
+        arrives, start = self.now + self._ride_time(post), self._superior_at()
+        self.riders.append(
+            Rider(
+                post.officer.wing,
+                text,
+                self.now,
+                arrives,
+                outbound=True,
+                start=start,
+                position=start,
             )
-            self._think(post, Trigger.ORDER, text, arrives)
+        )
+        self._think(post, Trigger.ORDER, text, arrives)
+
+    def _superior_at(self) -> tuple[float, float]:
+        """Where the officers' orders come from and their reports go."""
+        return self.general
 
     # -- once per env step ---------------------------------------------------
 
@@ -283,13 +299,12 @@ class CommandStaff:
 
     def situation(self, post: _Post) -> Situation:
         """Everything this officer knows. Limited vision goes here."""
-        wing = post.officer.wing
         return Situation(
             facing=self.facing,
-            own=self._force(f"{wing}_wing", post.unit_id),
+            own=self._force(post.officer.label, post.unit_id),
             friends=tuple(
                 self._force(
-                    f"{p.officer.wing}_wing",
+                    p.officer.label,
                     p.unit_id,
                     p.officer.name,
                     p.decision.order,
@@ -298,7 +313,7 @@ class CommandStaff:
                 for p in self.posts
                 if p is not post
             ),
-            enemies=tuple(self._enemy(w, post) for w in WINGS),
+            enemies=tuple(self._enemy(w, post) for w in self.enemy_ids),
         )
 
     def _enemy(self, wing: str, post: _Post) -> Force:
@@ -309,11 +324,15 @@ class CommandStaff:
             force = replace(force, x=float(x), y=float(y))
         return replace(force, running=len(runners))
 
+    def _centuries(self, unit_id: int) -> list[int]:
+        """The units its soldiers belong to: itself, if it's a Century."""
+        return list(self.env.units[unit_id].children) or [unit_id]
+
     def _runners(self, wing: str, post: _Post) -> np.ndarray:
         """Where this enemy wing's fleeing men are, nearest to him first. Only
         those on the field and near enough to catch."""
         table = self.env.soldier_table
-        theirs = np.isin(table[:, 5], self.env.units[self.enemy_ids[wing]].children)
+        theirs = np.isin(table[:, 5], self._centuries(self.enemy_ids[wing]))
         spots = table[theirs & (table[:, 2] == int(core.SoldierState.Routing)), :2]
         least_x, most_x, least_y, most_y = self.battlefield.bounds
         x, y = spots[:, 0], spots[:, 1]
@@ -327,7 +346,7 @@ class CommandStaff:
         yet, in words."""
         here = self.env.fighting_position(post.unit_id)
         breaking = []
-        for wing in WINGS:
+        for wing in self.enemy_ids:
             runners = self._runners(wing, post)
             if wing in post.seen_running or not len(runners):
                 continue
@@ -374,7 +393,7 @@ class CommandStaff:
     def _fighting(self, post: _Post) -> bool:
         """Swords out, not just javelins or an enemy in sight."""
         table = self.env.soldier_table
-        mine = np.isin(table[:, 5], self.env.units[post.unit_id].children)
+        mine = np.isin(table[:, 5], self._centuries(post.unit_id))
         in_melee = np.count_nonzero(mine & (table[:, 2] == int(core.SoldierState.Melee)))
         return in_melee > FIGHTING_SHARE * np.count_nonzero(mine)
 
@@ -390,6 +409,7 @@ class CommandStaff:
             self.battlefield,
             self.situation(post),
             happened,
+            self.superior,
         )
         answer = self.backend.submit(request)
         post.thoughts.append(_Thought(self._sequence, trigger, request, answer, due))
@@ -444,7 +464,7 @@ class CommandStaff:
             return f"{TIMERS[wake]:.0f} seconds have passed" if waited >= TIMERS[wake] else ""
         if wake == ARRIVED:
             return f"you have arrived at {post.decision.place}" if self._arrived(post) else ""
-        friend = next(p for p in self.posts if f"{p.officer.wing}_wing{FIGHTING}" == wake)
+        friend = next(p for p in self.posts if f"{p.officer.label}{FIGHTING}" == wake)
         return f"{friend.officer.name} is now fighting" if self._fighting(friend) else ""
 
     def _apply_ready(self, post: _Post) -> None:
@@ -527,6 +547,7 @@ class CommandStaff:
                 action=self._in_words(decision),
                 news=self._report_on(post),
                 moved_at=self.now,
+                unasked=thought.trigger is not Trigger.ORDER,
             )
         )
 
@@ -550,28 +571,40 @@ class CommandStaff:
             self._ride(rider)
         arrived = [r for r in self.riders if r.arrives_at <= self.now]
         self.riders = [r for r in self.riders if r.arrives_at > self.now]
-        names = {p.officer.wing: p.officer.name for p in self.posts}
         for rider in arrived:
             if not rider.outbound:
-                self.log.append(LogLine(self.now, names[rider.wing], rider.text, rider.action))
-                post = next(p for p in self.posts if p.officer.wing == rider.wing)
-                if rider.news.time >= post.last_report.time:  # he may have seen for himself
-                    post.last_report = rider.news
+                self._hear(rider)
+
+    def _hear(self, rider: Rider) -> None:
+        """A report has arrived."""
+        post = self._post_of(rider.wing)
+        self.log.append(LogLine(self.now, post.officer.name, rider.text, rider.action))
+        if rider.news.time >= post.last_report.time:  # he may have seen for himself
+            post.last_report = rider.news
+
+    def _post_of(self, wing: str) -> _Post:
+        return next(p for p in self.posts if p.officer.wing == wing)
+
+    def _goal(self, rider: Rider) -> tuple[float, float]:
+        """Whoever he is riding to, where that man is now."""
+        if rider.outbound:
+            return self.env.fighting_position(self.own_ids[rider.wing])
+        return self._superior_at()
 
     def _ride(self, rider: Rider) -> None:
         """Move a rider up to now. An order's arrival was fixed when it left,
-        because the officer's answer is timed by it; a report chases the General."""
+        because the officer's answer is timed by it; a report chases its receiver."""
+        goal = self._goal(rider)
         if rider.outbound:
-            goal = self.env.fighting_position(self.own_ids[rider.wing])
             ride = max(rider.arrives_at - rider.left_at, 1e-6)
             rider.position = _between(rider.start, goal, (self.now - rider.left_at) / ride)
             return
         if self.planning:
             rider.arrives_at = self.now
             return
-        left = distance(rider.position, self.general)
+        left = distance(rider.position, goal)
         ridden = RIDER_SPEED * (self.now - rider.moved_at)
-        rider.position = _between(rider.position, self.general, ridden / max(left, 1e-6))
+        rider.position = _between(rider.position, goal, ridden / max(left, 1e-6))
         rider.moved_at = self.now
         rider.arrives_at = self.now + max(0.0, left - ridden) / RIDER_SPEED
 
@@ -580,7 +613,8 @@ class CommandStaff:
     def _ride_time(self, post: _Post) -> float:
         if self.planning:
             return 0.0
-        return distance(self.general, self.env.fighting_position(post.unit_id)) / RIDER_SPEED
+        here = self.env.fighting_position(post.unit_id)
+        return distance(self._superior_at(), here) / RIDER_SPEED
 
     def locate(self, place: str) -> tuple[float, float] | None:
         """A named place's position *now*: "enemy_left" keeps moving, which is
@@ -591,11 +625,11 @@ class CommandStaff:
         for side in BESIDE:
             if place.startswith(side):
                 enemy = self.locate(place.removeprefix(side))
-                return beside(enemy, self.facing, side) if enemy else None
+                return beside(enemy, self.facing, side, self.room.flank) if enemy else None
         side, wing = (
             (self.enemy_ids, place.removeprefix("enemy_"))
             if place.startswith("enemy_")
-            else (self.own_ids, place.removesuffix("_wing"))
+            else (self.own_ids, force_name(place))
         )
         return self.env.fighting_position(side[wing]) if wing in side else None
 
@@ -636,7 +670,7 @@ class CommandStaff:
 
     def _in_line(self, centre: tuple[float, float], slot: int) -> tuple[float, float]:
         """The spot `slot` places to the left of `centre` in the battle line."""
-        shift = BESIDE_M * slot
+        shift = self.room.beside * slot
         return (
             centre[0] - shift * math.sin(self.facing),
             centre[1] + shift * math.cos(self.facing),
@@ -657,14 +691,14 @@ class CommandStaff:
             spot = self._in_line(centre, slot)
             return any(
                 (f.decision.place, f.slot) == (place, slot)
-                or distance(self._destination(f), spot) < CROWDED_M
+                or distance(self._destination(f), spot) < self.room.crowded
                 for f in friends
             )
 
-        if not friends or (not place.endswith("_wing") and not taken(0)):
+        if not friends or (not is_friend(place) and not taken(0)):
             return 0
         holder = min(friends, key=lambda f: distance(self._destination(f), centre))
-        proper_side = 1 if WINGS.index(post.officer.wing) < WINGS.index(holder.officer.wing) else -1
+        proper_side = 1 if self.posts.index(post) < self.posts.index(holder) else -1
         beside = [slot for slot in (1, -1, 2, -2, 3, -3) if not taken(slot)]
         return min(beside, key=lambda slot: (abs(slot), slot * proper_side < 0))
 
@@ -675,7 +709,7 @@ class CommandStaff:
     def _busy_with(self, post: _Post) -> str:
         if any(t.due <= self.now for t in post.thoughts):
             return "Deciding"
-        words = post.decision.order.replace("_", " ")
+        words = in_words(post.decision.order)
         return "Holding" if words == "hold here" else words.capitalize()
 
     def _rider_note(self, post: _Post) -> str:
@@ -697,11 +731,11 @@ class CommandStaff:
 
     def _in_words(self, decision: Decision) -> str:
         """For the player: "move left of enemy centre, until Titus is fighting"."""
-        words = decision.order.replace("_", " ")
+        words = in_words(decision.order)
         if decision.wake in TIMERS:
             return f"{words} for {TIMERS[decision.wake]:.0f} seconds"
         for post in self.posts:
-            if decision.wake == f"{post.officer.wing}_wing{FIGHTING}":
+            if decision.wake == f"{post.officer.label}{FIGHTING}":
                 return f"{words} until {post.officer.name} is fighting"
         return words
 
@@ -732,7 +766,7 @@ class CommandStaff:
             target = self._in_line(target, post.slot)
             # Joining a friend: stop once beside him, or two wings joining
             # each other would chase one another across the field.
-            if place.endswith("_wing") and (
+            if is_friend(place) and (
                 distance(self.env.fighting_position(post.unit_id), target) < ARRIVED_M
             ):
                 target = None
@@ -758,9 +792,11 @@ def _between(a: tuple[float, float], b: tuple[float, float], share: float) -> tu
     return a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share
 
 
-def beside(enemy: tuple[float, float], facing: float, side: str) -> tuple[float, float]:
+def beside(
+    enemy: tuple[float, float], facing: float, side: str, away: float = FLANK_OUT_M
+) -> tuple[float, float]:
     """The ground to one side (see BESIDE) of an enemy, for an army facing `facing`."""
-    out = FLANK_OUT_M if side == BESIDE[0] else -FLANK_OUT_M
+    out = away if side == BESIDE[0] else -away
     return enemy[0] - out * math.sin(facing), enemy[1] + out * math.cos(facing)
 
 
@@ -781,14 +817,17 @@ def cohort_action(
     }
 
 
-def wing_units(env: OpenFieldParallelEnv, faction: int) -> dict[str, int]:
-    """Wing name -> Cohort unit id, left to right as the *player* sees the
-    field (+y is left), for either side."""
-    cohorts = [u for u in env.units if u.echelon == core.Echelon.Cohort and u.faction_id == faction]
-    if len(cohorts) != len(WINGS):
-        raise ValueError(f"need exactly {len(WINGS)} cohorts per side, got {len(cohorts)}")
-    cohorts.sort(key=lambda u: -u.y)
-    return {wing: unit.id for wing, unit in zip(WINGS, cohorts, strict=True)}
+def wing_units(
+    env: OpenFieldParallelEnv, faction: int, names: tuple[str, ...] = WINGS
+) -> dict[str, int]:
+    """Name -> unit id, left to right as the *player* sees the field (+y is left),
+    for either side: its Cohorts, or its Centuries if that's how many names there are."""
+    for echelon in (core.Echelon.Cohort, core.Echelon.Century):
+        units = [u for u in env.units if u.echelon == echelon and u.faction_id == faction]
+        if len(units) == len(names):
+            units.sort(key=lambda u: -u.y)
+            return {name: unit.id for name, unit in zip(names, units, strict=True)}
+    raise ValueError(f"side {faction} has neither {len(names)} cohorts nor {len(names)} centuries")
 
 
 def _cohort_index(env: OpenFieldParallelEnv, faction: int, unit_id: int) -> int:

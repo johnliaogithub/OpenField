@@ -7,6 +7,7 @@ signal officer_clicked(index: int)
 signal begin_pressed
 
 const WIDTH := 400
+const FULL_CARDS := 3  # with more officers than this, each gets a smaller card
 const INK := Color("3a2e20")
 const FAINT := Color("84725a")
 const PARCHMENT := Color("eee4cc")
@@ -56,8 +57,16 @@ func build(welcome: Dictionary, colors: Dictionary) -> void:
 	column.add_theme_constant_override("separation", 8)
 	panel.add_child(column)
 	_build_header(column)
+	if welcome.get("commander"):
+		var who := _label("%s commands your centurions" % welcome.commander.name, 15, GOLD.darkened(0.3), true)
+		who.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		column.add_child(who)
+	var cards := VBoxContainer.new()
+	var small: bool = welcome.officers.size() > FULL_CARDS
+	cards.add_theme_constant_override("separation", 4 if small else 8)
+	column.add_child(cards)
 	for officer: Dictionary in welcome.officers:
-		_build_card(column, officer)
+		_build_card(cards, officer, small)
 
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -213,6 +222,16 @@ func _pair(left: Label, right: Label) -> HBoxContainer:
 	return row
 
 
+func _stack(parts: Array[Control]) -> VBoxContainer:
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 2)
+	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for part in parts:
+		body.add_child(part)
+	return body
+
+
 func _build_header(column: VBoxContainer) -> void:
 	_style(_clock, 24, INK, true)
 	_style(_pace, 14, FAINT)
@@ -225,9 +244,9 @@ func _build_header(column: VBoxContainer) -> void:
 	column.add_child(_pair(_mine, _theirs))
 
 
-func _build_card(column: VBoxContainer, officer: Dictionary) -> void:
+func _build_card(column: VBoxContainer, officer: Dictionary, small: bool) -> void:
 	var card := PanelContainer.new()
-	card.add_theme_stylebox_override("panel", _box(CARD, Color("ccbc98"), 8, 10))
+	card.add_theme_stylebox_override("panel", _box(CARD, Color("ccbc98"), 8, 5 if small else 10))
 	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	card.tooltip_text = "Click to look at %s" % officer.name
 	var index := _cards.size()
@@ -244,35 +263,40 @@ func _build_card(column: VBoxContainer, officer: Dictionary) -> void:
 	var round_box := _box(_colors[officer.wing], GOLD, 24, 0)
 	round_box.set_border_width_all(2)
 	medal.add_theme_stylebox_override("panel", round_box)
-	medal.custom_minimum_size = Vector2(48, 48)
+	medal.custom_minimum_size = Vector2.ONE * (32 if small else 48)
 	medal.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	medal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var letter := _label(officer.name[0], 25, CARD, true)
+	var letter := _label(officer.name[0], 17 if small else 25, CARD, true)
 	letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	medal.add_child(letter)
 	row.add_child(medal)
-	var body := VBoxContainer.new()
-	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 2)
-	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(body)
-	var doing := _label("", 15, INK)
-	var men := _label("", 12, FAINT)
+	var doing := _label("", 13 if small else 15, INK)
+	var men := _label("", 11 if small else 12, FAINT)
 	var strength := _bar(RED, 5)
 	var spirits := _bar(RED, 5)
-	body.add_child(_pair(_label(officer.name, 19, INK, true), _label(officer.wing, 13, FAINT)))
-	body.add_child(doing)
-	var spirit_name := _label("spirits", 12, FAINT)
-	spirit_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_child(_pair(men, spirit_name))
 	var bars := HBoxContainer.new()
 	bars.add_theme_constant_override("separation", 12)
 	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars.add_child(strength)
 	bars.add_child(spirits)
-	body.add_child(bars)
+	if small:
+		# Who he is and how many he has, beside what he's doing and the two bars.
+		var who := _stack([_label(officer.name, 15, INK, true), men])
+		who.custom_minimum_size.x = 102
+		who.size_flags_horizontal = Control.SIZE_FILL
+		doing.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		bars.size_flags_vertical = Control.SIZE_EXPAND | Control.SIZE_SHRINK_CENTER
+		row.add_child(who)
+		row.add_child(_stack([doing, bars]))
+	else:
+		var spirit_name := _label("spirits", 12, FAINT)
+		spirit_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(_stack([
+			_pair(_label(officer.name, 19, INK, true), _label(officer.wing, 13, FAINT)),
+			doing, _pair(men, spirit_name), bars,
+		]))
 	column.add_child(card)
-	_cards.append({"doing": doing, "men": men, "strength": strength, "spirits": spirits, "card": card})
+	_cards.append({"small": small, "name": officer.name, "doing": doing, "men": men, "strength": strength, "spirits": spirits, "card": card})
 
 
 func step(message: Dictionary) -> void:
@@ -301,6 +325,8 @@ func step(message: Dictionary) -> void:
 		if post.men == 0:
 			card.doing.text = "His men are gone"
 			card.card.modulate.a = 0.55
+		if card.small:  # the order may not fit, and there's no room to name the bars
+			card.card.tooltip_text = "%s. Bars: men left, spirits.\nClick to look at %s" % [card.doing.text, card.name]
 		_meter(card.strength, post.men / maxf(1, post.total))
 		_meter(card.spirits, post.spirits if post.men else 0.0)
 	add_lines(message.log)
@@ -371,7 +397,7 @@ func _draw_tags() -> void:
 		var box := Rect2(tag.at - Vector2(maxf(wide + 14, 58) / 2, 24), Vector2(maxf(wide + 14, 58), 24))
 		if has_bar:
 			box.size.y = 28 if tag.text else 10
-		for tries in 6:  # step aside for tags already drawn
+		for tries in 12:  # step aside for tags already drawn
 			var hit := taken.filter(func(other: Rect2) -> bool: return other.intersects(box))
 			if hit.is_empty():
 				break
