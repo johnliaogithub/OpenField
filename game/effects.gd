@@ -2,14 +2,15 @@ class_name Effects
 extends Node3D
 ## Javelins, blood, order arrows, standards and messengers.
 
-const LIFE_S := 0.4
+const LIFE_S := 0.4  # a javelin's
+const ARROW_SPEED := 42.0  # metres a second
 const SHOWN_HITS := 0.35  # share of ordinary blows that draw blood you can see
 const MOST := 900  # javelins in the air
 const MOST_SPRAYS := 700
 const MOST_STAINS := 6000
 const MOST_STUCK := 1500
 const DROPS := 26  # in one spray
-const ARROWS := {"attack": Color(0.95, 0.22, 0.12), "retreat": Color(0.92, 0.92, 0.86)}
+const ARROWS := {"attack": Color(0.95, 0.22, 0.12), "retreat": Color(0.92, 0.92, 0.86), "pursue": Color(1.0, 0.45, 0.10)}
 const TOO_NEAR := 5.0  # metres: a messenger beside the General would fill the view
 const MOVING := Color(1.0, 0.80, 0.28)
 
@@ -17,9 +18,11 @@ var show_arrows := true
 
 var _field: Field
 var _army: Army
-var _flying: Array[Array] = []  # javelins: [from, to, age]
+var _flying: Array[Array] = []  # [from, to, age, whether it's an arrow]
 var _javelins: MultiMesh
 var _stuck: MultiMesh  # javelins in the ground
+var _shafts: MultiMesh  # arrows, in the air and in the ground
+var _stuck_shafts: MultiMesh
 var _sprays: MultiMesh
 var _stains: MultiMesh
 var _used := {}  # MultiMesh -> how many ever placed; the oldest are reused
@@ -45,6 +48,8 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 	var wood := _wood(Color(0.22, 0.15, 0.09))
 	_javelins = _many(shaft, wood, MOST, false)
 	_stuck = _many(shaft, wood, MOST_STUCK, false)
+	_shafts = _many(_arrow_mesh(), wood, MOST, false)
+	_stuck_shafts = _many(_arrow_mesh(), wood, MOST_STUCK, false)
 	_sprays = _many(_drops(), _wet_paint(preload("res://shaders/spray.gdshader")), MOST_SPRAYS, true)
 	var flat := PlaneMesh.new()
 	flat.size = Vector2.ONE
@@ -62,6 +67,24 @@ func build(field: Field, army: Army, welcome: Dictionary, colors: Dictionary) ->
 		_standards.append(_standard(Army.TEAM[1], 7.5))
 	var own := _standard(Army.TEAM[0], 11.0)
 	own.position = field.at(welcome.headquarters[0] - 3.0, welcome.headquarters[1] + 5.0)  # clear of the General
+
+
+## A thin shaft with two crossed feathers, longer than life or it wouldn't show.
+func _arrow_mesh() -> ArrayMesh:
+	var shaft := CylinderMesh.new()
+	shaft.top_radius = 0.006
+	shaft.bottom_radius = 0.006
+	shaft.height = 0.85
+	shaft.radial_segments = 4
+	shaft.rings = 0
+	var tool := SurfaceTool.new()
+	tool.append_from(shaft, 0, Transform3D.IDENTITY)
+	var feather := QuadMesh.new()
+	feather.size = Vector2(0.032, 0.11)
+	for turn: float in [0.0, PI / 2]:
+		for side: float in [0.0, PI]:  # seen from both sides
+			tool.append_from(feather, 0, Transform3D(Basis(Vector3.UP, turn + side), Vector3(0, -0.35, 0)))
+	return tool.commit()
 
 
 func _wet_paint(shader: Shader) -> ShaderMaterial:
@@ -153,7 +176,8 @@ func step(message: Dictionary, seconds_shown: float) -> void:
 		var delay := randf() * seconds_shown
 		if int(event[2]) == 2:
 			if _flying.size() < MOST:
-				_flying.append([int(event[0]), int(event[1]), -delay])
+				var by := int(event[0])
+				_flying.append([by, int(event[1]), -_army.shoot(by, delay), _army.is_archer(by)])
 		elif int(event[2]) == 1 or randf() < SHOWN_HITS:
 			_wound(int(event[0]), int(event[1]), int(event[2]) == 1, delay)
 	_send_runners(message.riders, seconds_shown)
@@ -169,7 +193,7 @@ func _wound(by: int, whom: int, kills: bool, delay: float) -> void:
 	away = away.normalized() if away.length() > 0.05 else Vector3.FORWARD
 	_army.bleed(whom, 0.40 if kills else 0.12, not kills and randf() < 0.4)
 	_army.bleed(by, 0.10 if kills else 0.02)
-	var neck := spot + Vector3.UP * randf_range(1.0, 1.5) - away * 0.15
+	var neck := spot + Vector3.UP * (randf_range(1.0, 1.5) + _army.raised(whom)) - away * 0.15
 	var start := _clock + delay
 	_put(_sprays, Transform3D(Basis.looking_at(away), neck), Color(start, 1.0 if kills else 0.4, 0))
 	_stain(spot + away * randf_range(0.2, 0.9), randf_range(0.4, 1.0), start + 0.4, 0.0)
@@ -204,26 +228,36 @@ func show_at(message: Dictionary, delta: float, eye: Vector3) -> void:
 func _show_flying(delta: float) -> void:
 	var kept: Array[Array] = []
 	var shown := 0
+	var shafts := 0
 	for item in _flying:
 		item[2] += delta
-		var share: float = item[2] / LIFE_S
-		var start := _army.position_of(item[0]) + Vector3.UP * 1.9
-		var end := _army.position_of(item[1]) + Vector3.UP * 0.7
+		var start := _army.position_of(item[0]) + Vector3.UP * (1.6 if item[3] else 1.9 + _army.raised(item[0]))
+		var end := _army.position_of(item[1]) + Vector3.UP * (0.7 + _army.raised(item[1]))
+		var far := start.distance_to(end)
+		var share: float = item[2] / (maxf(0.2, far / ARROW_SPEED) if item[3] else LIFE_S)
 		if share >= 1.0:  # it stays where it landed
 			var miss := Vector3(randf() - 0.5, 0, randf() - 0.5) * 1.6
 			var lean := ((end - start).normalized() * 0.8 + Vector3.DOWN + miss * 0.3).normalized()
-			_put(_stuck, Transform3D(Basis(Quaternion(Vector3.UP, lean)), end + miss + Vector3.UP * 0.05))
+			var spot := end + miss
+			spot.y = _field.height(-spot.z, -spot.x) + (0.28 if item[3] else 0.75)
+			_put(_stuck_shafts if item[3] else _stuck, Transform3D(Basis(Quaternion(Vector3.UP, lean)), spot))
 			continue
 		kept.append(item)
 		if share < 0.0:
 			continue
-		var arc := Vector3.UP * start.distance_to(end) * 0.16
+		var arc := Vector3.UP * far * (0.10 if item[3] else 0.16)
 		var ahead := (end - start + arc * PI * cos(share * PI)).normalized()
 		var spot := start.lerp(end, share) + arc * sin(share * PI)
-		_javelins.set_instance_transform(shown, Transform3D(Basis(Quaternion(Vector3.UP, ahead)), spot))
-		shown += 1
+		var placed := Transform3D(Basis(Quaternion(Vector3.UP, ahead)), spot)
+		if item[3]:
+			_shafts.set_instance_transform(shafts, placed)
+			shafts += 1
+		else:
+			_javelins.set_instance_transform(shown, placed)
+			shown += 1
 	_flying = kept
 	_javelins.visible_instance_count = shown
+	_shafts.visible_instance_count = shafts
 
 
 ## A dashed ribbon over the ground to wherever this wing has been told to go.

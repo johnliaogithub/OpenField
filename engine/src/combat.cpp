@@ -20,6 +20,8 @@ constexpr float kTestudoMissileBlockMultiplier = 2.5f;
 constexpr float kLocalSupportPerSoldier = 0.02f;
 constexpr float kLocalSupportCap = 0.20f;
 constexpr float kMaxFatigueCombatPenalty = 0.15f;
+// A blow at the back of a man running away, who neither sees nor turns it.
+constexpr float kFleeingDamage = 2.0f;
 // A man jammed against his own comrades can't swing or bring his shield round.
 constexpr float kCrushAttackPenalty = 0.20f;
 constexpr float kCrushDefensePenalty = 0.15f;
@@ -83,7 +85,8 @@ AttackOutcome resolveAttack(const Soldier& attacker, const SoldierClass& attacke
 
   const float baseDamage = isMissile ? attackerClass.missileDamage : attackerClass.meleeDamage;
   const float impact = !isMissile && attacker.momentum > 0.0f ? 1.0f + attackerClass.chargeImpact : 1.0f;
-  outcome.damage = baseDamage * impact * rng.uniform(0.7f, 1.3f) * (1.0f - defenderClass.armorReduction);
+  const float helpless = defender.state == SoldierState::Routing ? kFleeingDamage : 1.0f;
+  outcome.damage = baseDamage * impact * helpless * rng.uniform(0.7f, 1.3f) * (1.0f - defenderClass.armorReduction);
   return outcome;
 }
 

@@ -55,6 +55,20 @@ func _init(coat: int, cloth: Color) -> void:
 	add_child(patch)
 
 
+## The same coats for cavalry, whose horses are part of their own model.
+static func paint_for_many(model: SoldierModel, cloth: Color) -> ShaderMaterial:
+	var paint := ShaderMaterial.new()
+	paint.shader = preload("res://shaders/mount.gdshader")
+	paint.set_shader_parameter("poses", ImageTexture.create_from_image(model.poses))
+	paint.set_shader_parameter("skin", _skin())
+	paint.set_shader_parameter("cloth", cloth)
+	for i in 4:
+		var all := COATS.map(func(coat: Array) -> Variant: return coat[i])
+		var name: String = ["coats", "points", "dapples", "socks"][i]
+		paint.set_shader_parameter(name, PackedColorArray(all) if i < 2 else PackedFloat32Array(all.map(func(one: Variant) -> float: return float(one))))
+	return paint
+
+
 static var _shared_skin: ImageTexture
 
 

@@ -77,6 +77,7 @@ func _bake_own_poses(model: SoldierModel, clips: Dictionary) -> void:
 		var length := _body_player.get_animation(source).length
 		var from: float = clips[clip][1] if clips[clip].size() > 1 else 0.0
 		var count := maxi(2, int((length - from) * FPS))
+		_body.reset_bone_poses()  # or bones this clip leaves alone keep the last one's
 		_body_player.play(source)
 		for frame in count:
 			_body_player.seek(minf(from + frame / FPS, length - 0.001), true)
@@ -154,7 +155,7 @@ static func _moment(moments: Array, time: float) -> Array:
 		if time <= moments[i][0] or i == moments.size() - 1:
 			var share := smoothstep(moments[i - 1][0], moments[i][0], time)
 			var mixed := []
-			for k in range(1, 6):
+			for k in range(1, moments[i].size()):
 				mixed.append(lerp(moments[i - 1][k], moments[i][k], share))
 			return mixed
 	return []

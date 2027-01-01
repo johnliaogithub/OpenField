@@ -249,3 +249,17 @@ Keeping a wing back is still too strong. These include men running at a real run
 when they flee (2.9 m/s and up, not a walk), which lets more of them get away and
 rally: of about 170 who fled in a battle, 138 rallied against Romans and 63 against
 the warband. Men whose Century is broken never do.
+
+## 15. Chasing a beaten enemy is an order, not a habit
+
+**Choice.** Men only run down the fleeing if their officer orders `pursue`. He's
+asked once when an enemy wing near him breaks.
+
+**Instead of** every soldier chasing whoever runs, or leaving it to the General.
+
+**Why.** It's a real choice with a price, and it shows character: a chase stops men
+from rallying, but tires and scatters yours and leaves a hole in the line.
+
+**How it measures up.** 18 battles against each enemy, keyword officers, with Gaius
+chasing and not: enemies killed while running went from 6 to 12 a battle against
+Romans and 7 to 9 against the warband. Wins hardly changed (3 to 4, 10 to 11).

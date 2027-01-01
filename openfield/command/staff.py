@@ -25,7 +25,7 @@ import numpy as np
 from openfield import _openfield_core as core
 from openfield.agents import make_agent_id
 from openfield.command.backends import Answer, Backend
-from openfield.command.battlefield import Battlefield, distance
+from openfield.command.battlefield import Battlefield, direction, distance
 from openfield.command.officer import (
     ARRIVED,
     BESIDE,
@@ -62,6 +62,10 @@ ARRIVED_M = 8.0
 WAKE_GAP_S = 10.0  # an officer's own alarms never ring sooner than this after he decides
 ALREADY_THERE_WAKE = "after_30_seconds"
 FIGHTING_SHARE = 0.05  # of a wing's men in melee, for friends to call it fighting
+PURSUE_M = 120.0  # fleeing men further off than this, or off the field, have got away
+NEAREST_RUNNERS = 10  # a pursuit heads for the middle of this many
+RUNS_M = 80.0  # an officer sees men running away this near
+RUNS_SHARE = 1 / 3  # ...once this much of their wing is
 LOSS_STEPS = (0.75, 0.5, 0.3)  # fractions of starting strength worth a rethink
 
 
@@ -120,6 +124,7 @@ class _Post:
     thoughts: list[_Thought] = field(default_factory=list)
     applied_sequence: int = -1
     in_contact: bool = False
+    seen_running: set[str] = field(default_factory=set)  # enemy wings he's been asked about
     loss_steps_seen: int = 0
     kills: int = 0
     losses: int = 0
@@ -293,8 +298,51 @@ class CommandStaff:
                 for p in self.posts
                 if p is not post
             ),
-            enemies=tuple(self._force(f"enemy_{w}", self.enemy_ids[w]) for w in WINGS),
+            enemies=tuple(self._enemy(w, post) for w in WINGS),
         )
+
+    def _enemy(self, wing: str, post: _Post) -> Force:
+        force = self._force(f"enemy_{wing}", self.enemy_ids[wing])
+        runners = self._runners(wing, post)
+        if force.men == 0 and len(runners):
+            x, y = runners[:NEAREST_RUNNERS].mean(axis=0)
+            force = replace(force, x=float(x), y=float(y))
+        return replace(force, running=len(runners))
+
+    def _runners(self, wing: str, post: _Post) -> np.ndarray:
+        """Where this enemy wing's fleeing men are, nearest to him first. Only
+        those on the field and near enough to catch."""
+        table = self.env.soldier_table
+        theirs = np.isin(table[:, 5], self.env.units[self.enemy_ids[wing]].children)
+        spots = table[theirs & (table[:, 2] == int(core.SoldierState.Routing)), :2]
+        least_x, most_x, least_y, most_y = self.battlefield.bounds
+        x, y = spots[:, 0], spots[:, 1]
+        spots = spots[(x > least_x) & (x < most_x) & (y > least_y) & (y < most_y)]
+        away = np.hypot(*(spots - self.env.fighting_position(post.unit_id)).T)
+        order = np.argsort(away, kind="stable")
+        return spots[order[away[order] < PURSUE_M]]
+
+    def _newly_running(self, post: _Post) -> str:
+        """The nearest enemy wing breaking near him that he hasn't been asked about
+        yet, in words."""
+        here = self.env.fighting_position(post.unit_id)
+        breaking = []
+        for wing in WINGS:
+            runners = self._runners(wing, post)
+            if wing in post.seen_running or not len(runners):
+                continue
+            men = self._force("", self.enemy_ids[wing]).men
+            gap = distance(here, tuple(runners[0]))
+            if gap < RUNS_M and len(runners) >= RUNS_SHARE * (men + len(runners)):
+                where = direction(here, tuple(runners[0]), self.facing)
+                breaking.append(
+                    (gap, wing, f"{len(runners)} men of enemy_{wing}, {gap:.0f} m {where}")
+                )
+        if not breaking:
+            return ""
+        _gap, wing, words = min(breaking)
+        post.seen_running.add(wing)
+        return f"{words}. You can pursue enemy_{wing}, or let them go and carry on"
 
     def strength(self, unit_id: int) -> Force:
         return self._force("", unit_id)
@@ -361,12 +409,15 @@ class CommandStaff:
             elif near and not post.in_contact:
                 trigger = Trigger.CONTACT
             elif self._target_gone(post):
-                trigger = Trigger.TARGET_GONE
+                chasing = post.decision.action == "pursue"
+                trigger = Trigger.CHASE_OVER if chasing else Trigger.TARGET_GONE
             elif happened := self._awaited(post):
                 trigger = Trigger.AWAITED
+            thinking = any(t.trigger is not Trigger.ORDER for t in post.thoughts)
+            if trigger is None and not thinking and (happened := self._newly_running(post)):
+                trigger = Trigger.ENEMY_RUNS
             post.in_contact = near
             post.loss_steps_seen = max(post.loss_steps_seen, steps)
-            thinking = any(t.trigger is not Trigger.ORDER for t in post.thoughts)
             if trigger is not None and not thinking:
                 self._think(post, trigger, post.last_order, self.now + REACTION_S, happened)
 
@@ -379,7 +430,10 @@ class CommandStaff:
         place = post.decision.place
         if not is_at_enemy(place) or self.now - post.decided_at < WAKE_GAP_S:
             return False
-        return self._force("", self.enemy_ids[place.rsplit("_", 1)[1]]).men == 0
+        wing = place.rsplit("_", 1)[1]
+        if post.decision.action == "pursue":
+            return len(self._runners(wing, post)) == 0
+        return self._force("", self.enemy_ids[wing]).men == 0
 
     def _awaited(self, post: _Post) -> str:
         """What he asked to be woken for, in words, once it has happened."""
@@ -451,12 +505,14 @@ class CommandStaff:
         if decision.place != post.decision.place:
             post.flank_spot = None
         post.decision = decision
-        if decision.wake == ARRIVED and (decision.action == "attack" or decision.place == HERE):
+        if decision.wake == ARRIVED and (
+            decision.action in ("attack", "pursue") or decision.place == HERE
+        ):
             post.decision = replace(decision, wake=NOTHING)  # he isn't going anywhere
         elif decision.wake == ARRIVED and self._arrived(post):
             post.decision = replace(decision, wake=ALREADY_THERE_WAKE)  # or it'd ring forever
         post.target_facing = self._facing_at(post)
-        if thought.trigger is Trigger.AWAITED and not changed:
+        if thought.trigger in (Trigger.AWAITED, Trigger.ENEMY_RUNS) and not changed:
             return  # carrying on as before is nothing to send a rider about
         here = self.env.fighting_position(post.unit_id)
         self.riders.append(
@@ -548,6 +604,9 @@ class CommandStaff:
         that enemy, but only until he's near: beside someone who is chasing you,
         it would stay out of reach for ever."""
         place = post.decision.place
+        if post.decision.action == "pursue":
+            runners = self._runners(place.rsplit("_", 1)[1], post)[:NEAREST_RUNNERS]
+            return tuple(map(float, runners.mean(axis=0))) if len(runners) else None
         spot = self.locate(place) if place != HERE else None
         if spot is None or not place.startswith(BESIDE):
             return spot
@@ -560,9 +619,12 @@ class CommandStaff:
 
     def _facing_at(self, post: _Post) -> float:
         """Face the nearest living enemy from where he's going."""
+        here = self.env.fighting_position(post.unit_id)
         target = self.locate(post.decision.place)
+        if post.decision.action == "pursue" and (runners := self._target(post)):
+            return math.atan2(runners[1] - here[1], runners[0] - here[0])
         if target is None:
-            target = self.env.fighting_position(post.unit_id)
+            target = here
         enemies = [self._force("", uid) for uid in self.enemy_ids.values()]
         living = [e.position for e in enemies if e.men > 0]
         if not living:
@@ -679,6 +741,9 @@ class CommandStaff:
             post.stands_at = post.stands_at or self._front_of(post)
             return cohort_action(core.OrderType.MoveTo, post.stands_at, post.target_facing)
         post.stands_at = None
+        if action == "pursue":
+            facing = self._facing_at(post)
+            return cohort_action(core.OrderType.Engage, target, facing, aggression=1.0)
         if action == "attack":
             order_type = core.OrderType.Engage
         elif action == "retreat":
@@ -700,7 +765,10 @@ def beside(enemy: tuple[float, float], facing: float, side: str) -> tuple[float,
 
 
 def cohort_action(
-    order_type: core.OrderType, target: tuple[float, float], facing: float
+    order_type: core.OrderType,
+    target: tuple[float, float],
+    facing: float,
+    aggression: float = 0.6,
 ) -> dict[str, Any]:
     """An env action for a Cohort agent (spaces.unit_order_space)."""
     return {
@@ -709,7 +777,7 @@ def cohort_action(
         "target_facing": np.array([facing], dtype=np.float32),
         "formation_type": int(core.FormationType.Line),
         "engage_target": 0,
-        "aggression": np.array([0.6], dtype=np.float32),
+        "aggression": np.array([aggression], dtype=np.float32),
     }
 
 

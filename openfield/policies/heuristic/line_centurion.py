@@ -70,7 +70,9 @@ class LineCenturionPolicy:
 
         self._turned.pop(agent, None)
 
-        reach = CHASE_M if order_type == core.OrderType.Engage else FIGHT_M
+        # Running down the beaten: only stop for someone who stands in the way.
+        pursuing = order_type == core.OrderType.Engage and aggression[0] >= core.PURSUE_AGGRESSION
+        reach = CHASE_M if order_type == core.OrderType.Engage and not pursuing else FIGHT_M
         fight = (
             enemy is not None
             and order_type != core.OrderType.Retreat
@@ -83,7 +85,8 @@ class LineCenturionPolicy:
             )
         )
         if fight:
-            return _action(core.OrderType.Engage, enemy, _facing_toward(me, enemy), aggression)
+            how = ATTACK if pursuing else aggression
+            return _action(core.OrderType.Engage, enemy, _facing_toward(me, enemy), how)
         return _action(order_type, post, facing, aggression)
 
     def _help_sister(

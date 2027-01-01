@@ -24,13 +24,19 @@ enum class FormationType : uint8_t {
 // actually doing; receivedOrder (see unit.hpp) is what a superior asked for.
 // The two are allowed to differ -- see docs/architecture.md on command
 // compliance.
+inline constexpr float kPursueAggression = 0.9f;
+
 struct UnitOrder {
   OrderType type = OrderType::Hold;
   Vec2 targetPosition{};
   float targetFacing = 0.0f;
   FormationType formationType = FormationType::Line;
   UnitId engageTarget = kInvalidUnit;
-  float aggression = 0.5f;  // how readily men leave their place to reach an enemy; 0 = never
+  // How readily men leave their place to reach an enemy; 0 = never. With Engage,
+  // from kPursueAggression up they also run down men who are fleeing.
+  float aggression = 0.5f;
+
+  bool isPursuit() const { return type == OrderType::Engage && aggression >= kPursueAggression; }
 };
 
 }  // namespace openfield

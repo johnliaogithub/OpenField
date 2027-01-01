@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from openfield.command.battlefield import Battlefield, direction, distance
 
 WINGS = ("left", "centre", "right")
-ACTIONS = ("move", "hold", "attack", "retreat")
+ACTIONS = ("move", "hold", "attack", "pursue", "retreat")
 HERE = "here"
 MAX_REPORT_CHARS = 100
 MAX_MEMORY_CHARS = 160
@@ -40,6 +40,7 @@ class Officer:
     # Model name sent with each request. With a multi-LoRA server this is
     # what selects this officer's trained adapter; "" uses the default model.
     model: str = ""
+    chases: bool = False  # for KeywordBackend, which can't read a personality
 
 
 ROSTER = (
@@ -47,7 +48,7 @@ ROSTER = (
         "Marcus",
         "left",
         "Cautious and protective. You hate wasting men, prefer good ground, and speak up "
-        "when an order looks costly.",
+        "when an order looks costly. You don't let your men scatter in a long chase.",
     ),
     Officer(
         "Titus",
@@ -57,7 +58,9 @@ ROSTER = (
     Officer(
         "Gaius",
         "right",
-        "Bold and hungry for glory. You would rather attack than wait, and you boast.",
+        "Bold and hungry for glory. You would rather attack than wait, and you boast. "
+        "Nothing pleases you more than running down a beaten enemy.",
+        chases=True,
     ),
 )
 
@@ -68,6 +71,8 @@ class Trigger(enum.Enum):
     LOSSES = "You are taking heavy losses."
     AWAITED = "What you were waiting for has happened"
     TARGET_GONE = "The enemy you were attacking is destroyed."
+    ENEMY_RUNS = "Enemy soldiers near you are running away"
+    CHASE_OVER = "There is nobody left within reach to chase."
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,7 @@ class Force:
     commander: str = ""  # friends only: orders say "Titus", answers "centre_wing"
     doing: str = ""  # friends only, e.g. "attack enemy_centre"
     fighting: bool = False  # friends only: his men are in melee right now
+    running: int = 0  # enemies only: men fleeing who are still on the field
 
     @property
     def position(self) -> tuple[float, float]:
@@ -140,7 +146,7 @@ def allowed_places(field: Battlefield, situation: Situation) -> list[str]:
         HERE,
         *(p.name for p in field.places),
         *(f.label for f in situation.friends),
-        *(e.label for e in situation.enemies if e.men > 0),
+        *(e.label for e in situation.enemies if e.men > 0 or e.running > 0),
         *(f"{side}{e.label}" for e in situation.enemies if e.men > 0 for side in BESIDE),
     ]
 
@@ -188,10 +194,16 @@ def sensible(
     spot: tuple[float, float] | None,
 ) -> Decision:
     """His decision, unless it would march his men into the enemy to get away.
+    Attacking men who only run is chasing them, and chasing men who stand is attacking.
     Models are told which places lie past an enemy but don't always listen.
     `ordered` is the General's order: naming the place there makes an advance on
     it, or a step back that happens to be toward the enemy, his business. `spot`
     is where the decision leads."""
+    enemy = next((e for e in situation.enemies if e.label == decision.place), None)
+    if enemy is not None and decision.action == "attack" and enemy.men == 0:
+        return replace(decision, action="pursue")
+    if enemy is not None and decision.action == "pursue" and enemy.running == 0:
+        return replace(decision, action="attack")
     if spot is None or is_at_enemy(decision.place) or decision.action not in ("move", "retreat"):
         return decision
     named = decision.place.removesuffix("_wing") in ordered.lower()
@@ -249,6 +261,10 @@ def parse_decision(text: str, places: list[str]) -> Decision:
         raise ValueError(f"not a legal order: {action!r} {place!r}")
     if action == "attack" and place.startswith(BESIDE):
         action = "move"  # that's empty ground: he means to go there and then attack
+    if action == "pursue":
+        place = next((place.removeprefix(s) for s in BESIDE if place.startswith(s)), place)
+        if not is_at_enemy(place):
+            action = "hold" if place == HERE else "move"
     # Losing his alarm or his note isn't worth losing the order over.
     wake = data.get("wake")
     known = wake in (ARRIVED, *TIMERS) or str(wake).endswith(FIGHTING)
@@ -269,13 +285,16 @@ def _describe(force: Force, origin: Force, facing: float) -> str:
     metres = round(distance(origin.position, force.position) / 5) * 5
     where = direction(origin.position, force.position, facing)
     label = f"{force.label} ({force.commander})" if force.commander else force.label
-    if force.men == 0:
+    if force.men == 0 and force.running == 0:
         return f"- {label}: destroyed"
+    if force.men == 0:
+        return f"- {label}: beaten, {force.running} men running away, {metres} m {where}"
     if force.label == f"enemy_{origin.label.removesuffix('_wing')}":
         where += " (the enemy facing you)"
     now = f", now: {force.doing}" if force.doing else ""
     now += " (fighting)" if force.fighting else ""
-    return f"- {label}: {force.men} men, {metres} m {where}{now}"
+    running = f" and {force.running} running away" if force.running else ""
+    return f"- {label}: {force.men} men{running}, {metres} m {where}{now}"
 
 
 def _system_prompt(officer: Officer, roster: tuple[Officer, ...]) -> str:
@@ -301,6 +320,8 @@ Actions:
 - move: march to a place to take, seize or defend it, and stay there
 - hold: stay where you are (place: here)
 - attack: charge an enemy force (place: enemy_left, enemy_centre or enemy_right)
+- pursue: run down an enemy force's fleeing men (place: that enemy). It kills many who
+  would come back, but tires and scatters yours and leaves your place empty
 - retreat: pull back to a place without fighting. Only to one of your ways back
 A place "past" an enemy can only be reached by fighting through him: never go there to
 get away. With no way back, stand and fight: men who run are cut down.

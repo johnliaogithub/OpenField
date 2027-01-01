@@ -11,6 +11,7 @@ uniform float lie_size;
 uniform float share;
 uniform float elapsed;
 uniform float fall_row;
+uniform float bulk = 1.0;  // a horse's is bigger
 uniform bool cast;  // stands in for a real shadow, so it leans away from the sun
 varying vec2 corner;
 varying float dark;
@@ -23,8 +24,8 @@ void vertex() {
 	vec4 clip = rows[2];
 	float fallen = abs(clip.x - fall_row) < 0.5 ? clamp((clip.z + elapsed * clip.w) / abs(clip.y), 0.0, 1.0) : 0.0;
 	corner = VERTEX.xz;
-	vec2 size = mix(cast ? vec2(0.42, 0.95) : vec2(0.5), vec2(0.95), fallen);
-	float shift = cast ? mix(0.6, 0.1, fallen) : 0.0;
+	vec2 size = mix(cast ? vec2(0.42, 0.95) : vec2(0.5), vec2(0.95), fallen) * bulk;
+	float shift = cast ? mix(0.6, 0.1, fallen) * bulk : 0.0;
 	vec2 spot = AWAY * (corner.y * size.y + shift) + vec2(-AWAY.y, AWAY.x) * corner.x * size.x;
 	spot += now.xz;
 	float ground = textureLod(lie, (spot - lie_from) / lie_size, 0.0).r;

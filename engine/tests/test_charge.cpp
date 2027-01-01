@@ -1,5 +1,7 @@
 // The run at the enemy, fighting loose, and what a man does after he stops fleeing.
 #include <cmath>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -112,6 +114,26 @@ TEST_CASE("Loose fighters get more men into the fight than ranks do", "[charge]"
   REQUIRE(fighting(12.0f) > fighting(0.0f));
 }
 
+TEST_CASE("Fleeing men are only run down when pursuit is ordered", "[charge]") {
+  const auto killed = [](float aggression) {
+    Field field = lineUp(warrior(), 4.0f);
+    auto& all = const_cast<std::vector<Soldier>&>(field.world.soldiers());
+    for (Soldier& man : all) {
+      if (man.parentUnit != field.defenders) continue;
+      man.hp = 30.0f;
+      man.state = SoldierState::Routing;
+      man.morale = 0.0f;
+      man.fleeFromPosition = {0.0f, man.position.y};
+    }
+    order(field, OrderType::Engage, 60.0f, aggression, 200);
+    int dead = 0;
+    for (const Soldier& man : all) dead += man.state == SoldierState::Dead;
+    return dead;
+  };
+  REQUIRE(killed(0.6f) == 0);
+  REQUIRE(killed(1.0f) >= 4);
+}
+
 TEST_CASE("A man running for his life runs", "[charge]") {
   Field field = lineUp(warrior(), 200.0f);
   Soldier& man = const_cast<Soldier&>(field.world.soldiers()[0]);
@@ -121,6 +143,53 @@ TEST_CASE("A man running for his life runs", "[charge]") {
   const float from = man.position.x;
   order(field, OrderType::MoveTo, 0.0f, 0.6f, 5);
   REQUIRE(from - man.position.x > 2.6f);
+}
+
+TEST_CASE("An enemy coming near ends a man's rest", "[charge]") {
+  // One man rallying 40 m from his Century, and enemies walking past him.
+  const auto afterwards = [](int enemies) {
+    Field field = lineUp(warrior(), 200.0f, 1, enemies);
+    order(field, OrderType::MoveTo, 0.0f, 0.6f);
+    auto& all = const_cast<std::vector<Soldier>&>(field.world.soldiers());
+    Soldier& man = all[0];
+    man.position = {-40.0f, 0.0f};
+    man.fleeFromPosition = {0.0f, 0.0f};
+    man.rallyTime = 8.0f;
+    man.returning = true;
+    man.morale = 0.32f;  // too shaken to pick a fight on an ordinary day
+    for (Soldier& other : all) {
+      if (other.parentUnit == field.defenders) other.position = {-33.0f, static_cast<float>(other.file)};
+    }
+    order(field, OrderType::MoveTo, 0.0f, 0.6f, 2);
+    const float start = man.position.x;
+    bool struck = false;
+    for (int i = 0; i < 40; ++i) {
+      order(field, OrderType::MoveTo, 0.0f, 0.6f);
+      struck = struck || man.state == SoldierState::Melee;
+    }
+    return std::pair{struck, start - man.position.x};
+  };
+  REQUIRE(afterwards(1).first);  // one against one: he fights
+  const auto [struck, ran] = afterwards(5);
+  REQUIRE_FALSE(struck);
+  REQUIRE(ran > 4.0f);  // away from them, until he's safe
+}
+
+TEST_CASE("A man jogging back to the ranks isn't turned by enemies he passes", "[charge]") {
+  Field field = lineUp(warrior(), 200.0f, 1, 5);
+  order(field, OrderType::MoveTo, 0.0f, 0.6f);
+  auto& all = const_cast<std::vector<Soldier>&>(field.world.soldiers());
+  Soldier& man = all[0];
+  man.position = {-40.0f, 0.0f};
+  man.returning = true;
+  for (Soldier& other : all) {
+    if (other.parentUnit == field.defenders) other.position = {-32.0f, 6.0f + static_cast<float>(other.file)};
+  }
+  for (int i = 0; i < 50; ++i) {
+    order(field, OrderType::MoveTo, 0.0f, 0.6f);
+    REQUIRE(man.state == SoldierState::Advancing);
+  }
+  REQUIRE(man.position.x > -22.0f);
 }
 
 TEST_CASE("A man who stops running gets his breath, then jogs back and slows down", "[charge]") {

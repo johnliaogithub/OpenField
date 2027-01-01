@@ -11,6 +11,7 @@ import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, NamedTuple, Protocol
 
+from openfield.command.battlefield import distance
 from openfield.command.officer import ARRIVED, BESIDE, HERE, WINGS, DecisionRequest, Trigger
 
 
@@ -179,7 +180,19 @@ class KeywordBackend:
         if request.trigger is Trigger.AWAITED and request.current.place.startswith(BESIDE):
             enemy = "enemy_" + request.current.place.rsplit("_", 1)[1]
             return {"action": "attack", "place": enemy, "report": "Into their side!"}
-        if request.trigger in (Trigger.AWAITED, Trigger.TARGET_GONE):
+        running = [e for e in request.situation.enemies if e.running > 0]
+        running.sort(key=lambda e: distance(e.position, request.situation.own.position))
+        if request.trigger is Trigger.ENEMY_RUNS:
+            if request.officer.chases and running:
+                return {"action": "pursue", "place": running[0].label, "report": "After them!"}
+            now = request.current
+            if now.place in request.schema["properties"]["place"]["enum"] and not (
+                now.action == "attack" and now.place in {e.label for e in running if e.men == 0}
+            ):  # carry on as he was
+                wake, same = now.wake, {"action": now.action, "place": now.place}
+                return same | {"wake": wake, "memory": now.memory, "report": "They're running."}
+            return {"action": "hold", "place": HERE, "report": "They're running. We stand."}
+        if request.trigger in (Trigger.AWAITED, Trigger.TARGET_GONE, Trigger.CHASE_OVER):
             return {"action": "hold", "place": HERE, "report": "Holding here."}
         if request.trigger is Trigger.CONTACT:
             if request.current.place.startswith(BESIDE):  # on his way round: carry on
@@ -202,7 +215,9 @@ class KeywordBackend:
         place = next((p for p in places if p != HERE and re.search(rf"\b{p}\b", text)), None)
         if re.search(r"\b(retreat|withdraw|fall back|pull back)\b", text):
             return {"action": "retreat", "place": place or "camp", "report": "Falling back."}
-        if re.search(r"\b(attack|charge|engage)\b", text):
+        if running and re.search(r"\b(pursue|chase|hunt|run (them|him) down)\b", text):
+            return {"action": "pursue", "place": running[0].label, "report": "After them!"}
+        if re.search(r"\b(attack|charge|engage|pursue|chase|hunt)\b", text):
             target = f"enemy_{wing}" if f"enemy_{wing}" in places else HERE
             if target == HERE:
                 return {"action": "hold", "place": HERE, "report": "Nobody to attack."}

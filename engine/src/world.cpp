@@ -84,9 +84,12 @@ constexpr float kChargeOverrunSeconds = 3.0f;
 constexpr float kChargeResetDistance = 15.0f;
 constexpr float kMomentumSeconds = 1.5f;  // how long a man's run still tells
 
-// Running for your life, and running after such a man, against a walk. A tired
-// pursuer is slower; fear keeps the other one going.
+// Running for your life, and running after such a man, against a walk. Tiredness
+// slows a desperate runner, or one sent in pursuit, only by kRunFatigueDrag.
 constexpr float kFleeMultiplier = 2.1f;
+constexpr float kPursuitMultiplier = 3.0f;
+constexpr float kRunFatigueDrag = 0.25f;
+constexpr float kPursuitReach = 25.0f;
 
 // A man who stops running away stands this long, then jogs back to his place
 // and slows to a walk over the last stretch.
@@ -94,6 +97,12 @@ constexpr float kRallySeconds = 8.0f;
 constexpr float kJogMultiplier = 1.7f;
 constexpr float kJogSlowsFrom = 15.0f;
 constexpr float kJogEnds = 3.0f;
+// An enemy this near ends his rest: he fights if his side has the numbers there,
+// and runs again if not. He only stops running with nobody this far round him.
+constexpr float kRallyAlarm = 10.0f;
+constexpr float kRallySafe = 15.0f;
+constexpr int kRallyCheckTicks = 2;
+constexpr float kStartledSeconds = 5.0f;  // or he'd stop and start again every second
 
 // Fatigue rises while actively exerting (marching, fighting, throwing,
 // fleeing) and recovers while resting in formation (Forming). Recovery is
@@ -446,7 +455,11 @@ void World::stepCombat(float dt) {
       // fleeing soldier that happens to jostle past re-lock this soldier
       // into a fight it was never in, freezing it mid-advance. See
       // docs/architecture.md.
-      if (candidate.state == SoldierState::Routing && candidateId != attacker.targetId) return;
+      // A Century ordered to pursue is there for exactly those men.
+      if (candidate.state == SoldierState::Routing && candidateId != attacker.targetId &&
+          !attackerCentury.currentOrder.isPursuit()) {
+        return;
+      }
       const float distance = (candidate.position - attacker.position).length();
       if (distance > searchRadius) return;
       candidates.push_back({candidateId, distance});
@@ -621,17 +634,44 @@ SoldierId World::enemyToStepUpTo(const Soldier& soldier) const {
   return found;
 }
 
+World::Threat World::threatNear(const Soldier& soldier, float radius) const {
+  const FactionId faction = units_.at(soldier.parentUnit).factionId;
+  Threat threat;
+  float nearest = radius;
+  int friends = 1;  // himself
+  int enemies = 0;
+  combatGrid_.forEachNear(soldier.position, radius, [&](SoldierId id) {
+    if (id == soldier.id) return;
+    const Soldier& other = soldiers_.at(id);
+    if (other.state == SoldierState::Dead || other.state == SoldierState::Routing) return;
+    const float distance = (other.position - soldier.position).length();
+    if (distance > radius) return;
+    if (units_.at(other.parentUnit).factionId == faction) {
+      ++friends;
+      return;
+    }
+    ++enemies;
+    if (distance <= nearest) {
+      nearest = distance;
+      threat.nearest = id;
+    }
+  });
+  threat.outnumbered = enemies > friends;
+  return threat;
+}
+
 SoldierId World::looseQuarry(const Soldier& soldier) const {
   const Unit& century = units_.at(soldier.parentUnit);
   if (century.currentOrder.type != OrderType::Engage || century.currentOrder.aggression <= 0.0f ||
       soldier.morale < kWaveringMoraleThreshold) {
     return kInvalidSoldier;
   }
-  const float reach = soldierClasses_.at(soldier.soldierClassId).looseReach;
+  const bool pursuing = century.currentOrder.isPursuit();
+  const float reach = std::max(soldierClasses_.at(soldier.soldierClassId).looseReach, pursuing ? kPursuitReach : 0.0f);
   std::vector<Candidate> seen;
   combatGrid_.forEachNear(soldier.position, reach, [&](SoldierId id) {
     const Soldier& other = soldiers_.at(id);
-    if (other.state == SoldierState::Dead || other.state == SoldierState::Routing) return;
+    if (other.state == SoldierState::Dead || (other.state == SoldierState::Routing && !pursuing)) return;
     if (units_.at(other.parentUnit).factionId == century.factionId) return;
     const float distance = (other.position - soldier.position).length();
     if (distance < reach && distance > kArrivalEpsilon) seen.push_back({id, distance});
@@ -919,8 +959,14 @@ void World::stepMorale(float dt) {
           soldier.state = SoldierState::Routing;
         }
       }
-    } else if (soldier.state == SoldierState::Routing && soldier.morale > kRallyMoraleThreshold &&
+    } else if (soldier.state == SoldierState::Routing && soldier.morale > kRallyMoraleThreshold && soldier.startledTime <= 0.0f &&
                units_.at(soldier.parentUnit).state != UnitState::Broken) {
+      const Threat threat = threatNear(soldier, kRallySafe);
+      if (threat.nearest != kInvalidSoldier && threat.outnumbered) {
+        soldier.fleeFromPosition = soldiers_.at(threat.nearest).position;
+        findWayOut(soldier);
+        continue;  // not here
+      }
       soldier.state = SoldierState::Forming;
       soldier.rallyTime = kRallySeconds;
       soldier.returning = true;
@@ -955,6 +1001,14 @@ void World::stepMorale(float dt) {
       }
     }
   }
+}
+
+float World::chaseSpeed(const Soldier& soldier) const {
+  const float walk = soldierClasses_.at(soldier.soldierClassId).baseSpeed;
+  if (units_.at(soldier.parentUnit).currentOrder.isPursuit()) {
+    return walk * kPursuitMultiplier * (1.0f - kRunFatigueDrag * soldier.fatigue);
+  }
+  return walk * kFleeMultiplier * fatiguePenalty(soldier.fatigue);
 }
 
 void World::turnToward(Soldier& soldier, float facing, float dt) const {
@@ -1007,6 +1061,7 @@ void World::stepMovement(float dt) {
     soldier.held = false;
     soldier.momentum = std::max(0.0f, soldier.momentum - dt);
     soldier.rallyTime = std::max(0.0f, soldier.rallyTime - dt);
+    soldier.startledTime = std::max(0.0f, soldier.startledTime - dt);
 
     if (soldier.state == SoldierState::Melee && soldier.targetId != kInvalidSoldier &&
         soldiers_.at(soldier.targetId).state == SoldierState::Routing) {
@@ -1022,8 +1077,7 @@ void World::stepMovement(float dt) {
       const float distance = toTarget.length();
       if (distance > kArrivalEpsilon) {
         const Vec2 moveDirection = toTarget * (1.0f / distance);
-        const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
-        const float speed = soldierClass.baseSpeed * kFleeMultiplier * fatiguePenalty(soldier.fatigue) *
+        const float speed = chaseSpeed(soldier) *
                              terrain_.at(soldier.position).moveCostMultiplier *
                              crowdDragMultiplier(soldier, moveDirection, /*excludeSameUnit=*/false);
         const float advance = std::min(speed * dt, distance);
@@ -1055,7 +1109,7 @@ void World::stepMovement(float dt) {
       if (away.length() > kArrivalEpsilon) fleeDirection = away * (1.0f / away.length());
 
       const SoldierClass& soldierClass = soldierClasses_.at(soldier.soldierClassId);
-      const float speed = soldierClass.baseSpeed * kFleeMultiplier * terrain_.at(soldier.position).moveCostMultiplier *
+      const float speed = soldierClass.baseSpeed * kFleeMultiplier * (1.0f - kRunFatigueDrag * soldier.fatigue) * terrain_.at(soldier.position).moveCostMultiplier *
                            crowdDragMultiplier(soldier, fleeDirection, /*excludeSameUnit=*/false);
       soldier.position = soldier.position + fleeDirection * (speed * dt);
       turnToward(soldier, std::atan2(fleeDirection.y, fleeDirection.x), dt);
@@ -1063,6 +1117,40 @@ void World::stepMovement(float dt) {
     }
 
     const Unit& century = units_.at(soldier.parentUnit);
+    if (soldier.rallyTime > 0.0f && (tick_ + soldier.id) % kRallyCheckTicks == 0) {
+      // Only while he stands there, in two minds. Once he's on his way back to
+      // the ranks he has decided, and an enemy nearby doesn't turn him.
+      const Threat threat = threatNear(soldier, kRallyAlarm);
+      if (threat.nearest != kInvalidSoldier) {
+        const Soldier& enemy = soldiers_.at(threat.nearest);
+        soldier.fleeFromPosition = enemy.position;
+        if (threat.outnumbered && findWayOut(soldier)) {
+          soldier.state = SoldierState::Routing;
+          soldier.rallyTime = 0.0f;
+          soldier.startledTime = kStartledSeconds;
+          continue;
+        }
+        if (!comradeBetween(soldier, enemy)) {
+          soldier.quarry = enemy.id;
+          soldier.rallyTime = 0.0f;
+          soldier.corneredTime = kCorneredSeconds;  // steadies him enough to strike
+        }
+      }
+    }
+    if (soldier.returning && soldier.corneredTime > 0.0f && soldier.quarry != kInvalidSoldier) {
+      const Soldier& enemy = soldiers_.at(soldier.quarry);
+      const Vec2 toEnemy = enemy.position - soldier.position;
+      const float away = toEnemy.length();
+      if (enemy.state != SoldierState::Dead && enemy.state != SoldierState::Routing && away > kArrivalEpsilon) {
+        soldier.state = SoldierState::Advancing;
+        const float speed = soldierClasses_.at(soldier.soldierClassId).baseSpeed * fatiguePenalty(soldier.fatigue) *
+                            terrain_.at(soldier.position).moveCostMultiplier;
+        soldier.position = soldier.position + toEnemy * (std::min(speed * dt, away) / away);
+        turnToward(soldier, std::atan2(toEnemy.y, toEnemy.x), dt);
+        continue;
+      }
+      soldier.quarry = kInvalidSoldier;
+    }
     if (soldier.rallyTime > 0.0f) {
       // Getting his breath back, turned to face what he ran from.
       soldier.state = SoldierState::Forming;
@@ -1074,10 +1162,11 @@ void World::stepMovement(float dt) {
     const SoldierClass& ownClass = soldierClasses_.at(soldier.soldierClassId);
     const bool charging = century.chargeTime > 0.0f && !soldier.returning;
     SoldierId enemy = enemyToStepUpTo(soldier);
-    if (ownClass.looseReach > 0.0f && enemy == kInvalidSoldier) {
+    const bool pursuing = century.currentOrder.isPursuit() && !soldier.returning;
+    if ((ownClass.looseReach > 0.0f || pursuing) && enemy == kInvalidSoldier) {
       const bool lost = soldier.quarry != kInvalidSoldier &&
                         (soldiers_.at(soldier.quarry).state == SoldierState::Dead ||
-                         soldiers_.at(soldier.quarry).state == SoldierState::Routing);
+                         (soldiers_.at(soldier.quarry).state == SoldierState::Routing && !pursuing));
       if (lost || (tick_ + soldier.id) % kQuarryCheckTicks == 0) soldier.quarry = looseQuarry(soldier);
       if (century.currentOrder.type == OrderType::Engage) enemy = soldier.quarry;
     }
@@ -1085,7 +1174,10 @@ void World::stepMovement(float dt) {
       soldier.state = SoldierState::Advancing;
       const Vec2 toEnemy = soldiers_.at(enemy).position - soldier.position;
       const Vec2 direction = toEnemy * (1.0f / toEnemy.length());
-      const float speed = (charging ? ownClass.chargeSpeed : ownClass.baseSpeed) * fatiguePenalty(soldier.fatigue) *
+      const bool fleeing = soldiers_.at(enemy).state == SoldierState::Routing;
+      const float speed = (fleeing ? chaseSpeed(soldier)
+                                   : (charging ? ownClass.chargeSpeed : ownClass.baseSpeed) *
+                                         fatiguePenalty(soldier.fatigue)) *
                           terrain_.at(soldier.position).moveCostMultiplier;
       if (charging) soldier.momentum = kMomentumSeconds;
       soldier.position = soldier.position + direction * std::min(speed * dt, toEnemy.length());
@@ -1122,8 +1214,8 @@ void World::stepMovement(float dt) {
         pace *= 1.0f + (kJogMultiplier - 1.0f) * far;
         if (distance <= kJogEnds) soldier.returning = false;
       }
-      const float speed = pace *
-                           fatiguePenalty(soldier.fatigue) * terrain_.at(soldier.position).moveCostMultiplier *
+      const float speed = (pursuing ? chaseSpeed(soldier) : pace * fatiguePenalty(soldier.fatigue)) *
+                           terrain_.at(soldier.position).moveCostMultiplier *
                            crowdDragMultiplier(soldier, moveDirection, /*excludeSameUnit=*/true);
       const float advance = std::min(speed * dt, distance);
       soldier.position = soldier.position + moveDirection * advance;
@@ -1141,7 +1233,8 @@ void World::stepFatigue(float dt) {
     float rate = -kFatigueRecoveryPerSecond;
     if (soldier.state == SoldierState::Advancing) {
       // Standing in the queue behind the fighting line tires nobody.
-      rate = soldier.held ? 0.0f : soldier.momentum > 0.0f ? kFatigueGainPerSecond : kFatigueGainMarchingPerSecond;
+      const bool running = soldier.momentum > 0.0f || units_.at(soldier.parentUnit).currentOrder.isPursuit();
+      rate = soldier.held ? 0.0f : running ? kFatigueGainPerSecond : kFatigueGainMarchingPerSecond;
     } else if (isExertingState(soldier.state)) {
       rate = kFatigueGainPerSecond;
     }

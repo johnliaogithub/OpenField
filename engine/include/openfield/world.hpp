@@ -97,15 +97,25 @@ class World {
   // heading, turns him toward the nearest gap; false if there isn't one.
   bool findWayOut(Soldier& soldier) const;
 
+  // For a man out of the ranks, rallying or on his way back: the nearest enemy
+  // within `radius`, and whether his side has at least as many men there.
+  struct Threat {
+    SoldierId nearest = kInvalidSoldier;
+    bool outnumbered = false;
+  };
+  Threat threatNear(const Soldier& soldier, float radius) const;
+
   // 0 = room to fight, 1 = jammed against his own side. See docs/combat_formulas.md.
   float crushFraction(const Soldier& soldier) const;
   bool comradeBetween(const Soldier& soldier, const Soldier& enemy) const;
   bool hasRoomToFight(const Soldier& soldier, const Soldier& enemy) const;
   // The nearest enemy an attacking man should leave his place to fight, if any.
   SoldierId enemyToStepUpTo(const Soldier& soldier) const;
-  // The same for a class with looseReach, which looks much further.
+  // The same for a class with looseReach, which looks much further, and for men
+  // pursuing, who go for fleeing enemies too.
   SoldierId looseQuarry(const Soldier& soldier) const;
   bool mustWaitBehindComrade(const Soldier& soldier, Vec2 moveDirection) const;
+  float chaseSpeed(const Soldier& soldier) const;
   void turnToward(Soldier& soldier, float facing, float dt) const;
   Vec2 detourAroundFriends(const Soldier& soldier, Vec2 moveDirection) const;
 

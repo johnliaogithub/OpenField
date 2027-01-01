@@ -150,6 +150,8 @@ PYBIND11_MODULE(_openfield_core, m) {
       .def_readonly("id", &Faction::id)
       .def_readonly("top_unit", &Faction::topUnit);
 
+  m.attr("PURSUE_AGGRESSION") = kPursueAggression;
+
   py::class_<SoldierClass>(m, "SoldierClass")
       .def(py::init<>())
       .def_readwrite("base_speed", &SoldierClass::baseSpeed)

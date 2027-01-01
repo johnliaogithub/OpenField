@@ -80,7 +80,12 @@ still count every nearby body, including same-Century ones -- those aren't
 moving in coordinated lockstep with you, so they're a real obstacle.
 
 **Flight and pursuit are run** at `kFleeMultiplier` (2.1) times walking speed: 2.9 m/s
-for Romans, 3.4 for the warband. Tiredness slows the pursuer but not the man fleeing.
+for Romans, 3.4 for the warband. Full tiredness costs a fleeing man a quarter of it.
+
+**Ordered pursuit** is `Engage` with aggression 0.9 or more (`UnitOrder::isPursuit`).
+Men then go for fleeing enemies within 25 m, which nobody otherwise does, at 3.0
+times walking speed, and tire as fast as in a fight. A Century still stops for
+enemies who stand within 20 m. Any blow at a fleeing man does double damage.
 
 **Pursuit.** A soldier in `Melee` whose target has started `Routing` isn't in
 a stable mutual lock anymore, so `stepMovement` lets it advance toward the
@@ -184,8 +189,11 @@ fatigue), not a value any commander sets -- see `docs/architecture.md`.
 | `kBrokenMoralePenaltyPerSecond` | 0.10 | Extra morale drain applied to a Broken Century's remaining non-routing soldiers each tick, so the rest tend to follow. |
 
 **Rallying.** A man who stops running stands for 8 s (`kRallySeconds`) facing what he
-ran from, then jogs back at 1.7 times his walk, slowing over the last 15 m. An enemy
-within reach ends the rest at once.
+ran from, then jogs back at 1.7 times his walk, slowing over the last 15 m. He only
+stops where the enemy doesn't outnumber his side within 15 m. If an enemy comes
+within 10 m while he rests, he goes for him, however shaken, unless
+his side is outnumbered there: then he runs again for at least 5 s (`World::threatNear`).
+Once he's jogging back he has decided: he only fights what gets within reach.
 
 Notes on the mechanism, not just the numbers:
 

@@ -143,6 +143,10 @@ asked again for: he has arrived, a friend is fighting, or 15/30/60 seconds) and
 heavy losses or the destruction of his target always reach him as well. To strike
 a side he moves to `left_of_enemy_centre`, wakes on `arrived`, then attacks.
 
+- **Pursuit.** When a third of an enemy wing is running within 80 m, the officer is
+  asked once whether to `pursue` it. Real models weigh the other enemies nearby; with
+  `--no-model` only Gaius (`Officer.chases`) goes. The chase follows the nearest ten
+  runners and ends when none are left on the field within 120 m.
 - Alarms ring at most every 10 s, and only things that haven't happened are offered.
 - An order from the General beats anything the officer was mulling over himself.
   (Until 2026-12-30 such a thought could silently cancel an order still on its way.)

@@ -1,38 +1,21 @@
 class_name Army
 extends Node3D
-## Every soldier on the field, in six draw calls: three levels of detail for
-## each side. This script runs once per battle step; between steps the graphics
+## Every soldier on the field, in three draw calls for each kind of model on each
+## side, one for each level of detail. What kinds there are is in troops.gd. This script runs once per battle step; between steps the graphics
 ## chip moves and animates everyone by itself (shaders/soldier.gdshader).
 
 enum { FORMING, ADVANCING, THROWING, MELEE, ROUTING, DEAD, UNSEEN, RALLYING }
-enum { PILUM, SWORD, EMPTY }  # what a man has in his hand; EMPTY: sword sheathed
+enum { PILUM, SWORD, LOWERED }  # what a man has in his hand; LOWERED: sword at his side
 
 const LEGIONARY := preload("res://art/soldiers/legionary.res")
-const VIKING := "res://art/soldiers/viking.res"  # only loaded if they fight
 const FPS := 30.0
 const LEVELS := 3
 ## Where each level of detail ends, by quality.
 const REACH := [[14.0, 45.0], [22.0, 80.0], [35.0, 130.0]]
 const SORT_EVERY := 0.2  # seconds between choosing levels of detail
 const TEAM := [Color(0.42, 0.045, 0.035), Color(0.05, 0.13, 0.33)]
-## How men stand and move, by what's in their hands. A tribesman's weapon never
-## leaves his: for him SWORD means raised and EMPTY means lowered.
-const MOVES := [
-	{"stand": "idle", "walk": "walk", "jog": "jog", "run": "run", "flee": "flee", "winded": "winded"},
-	{"stand": "ready", "walk": "advance", "jog": "jog_sword", "run": "charge", "flee": "flee_sword", "winded": "winded_sword"},
-	{"stand": "rest", "walk": "stroll", "jog": "jog_bare", "run": "jog_bare", "flee": "flee_bare", "winded": "winded_bare"},
-]
-const MOVES_AXE := {"stand": "ready", "walk": "advance", "jog": "run", "run": "charge", "flee": "flee", "winded": "winded"}
-const MOVES_SPEAR := {"stand": "spear_ready", "walk": "advance", "jog": "run", "run": "spear_charge", "flee": "flee", "winded": "spear_winded"}
-const FIGHTING: Array[String] = ["thrust", "plunge", "jab", "thrust", "bash", "ready"]
-const FIGHTING_AXE: Array[String] = ["slash", "slash", "slash", "bash", "ready"]
-const FIGHTING_SPEAR: Array[String] = ["spear_low", "spear_high", "spear_low", "bash", "spear_ready"]
-## Metres a second at which each move's feet don't slide: Romans, then tribesmen.
-const PACES := [
-	{"walk": 1.4, "jog": 2.5, "run": 2.5, "flee": 4.1}, {"walk": 1.35, "jog": 2.8, "run": 2.8, "flee": 2.8},
-]
-const ALERT_M := 25.0  # swords are out if an enemy is about this near
-const CALM_S := 3.0  # and put away this long after the last one was
+const ALERT_M := 25.0  # swords are up if an enemy is about this near
+const CALM_S := 3.0  # and lowered this long after the last one was
 const CELL_M := 10.0
 ## What men wear, four of each to choose from; see soldier.gdshader.
 const LOOKS := {
@@ -55,8 +38,6 @@ const LOOKS := {
 		"hairs": [Color(0.42, 0.20, 0.08), Color(0.52, 0.38, 0.17), Color(0.22, 0.14, 0.08), Color(0.38, 0.35, 0.31)],
 	},
 }
-## Played to the end, then something else is chosen. The rest loop.
-const ONCE: Array[String] = ["fall", "throw", "stagger", "thrust", "plunge", "jab", "slash", "bash", "spear_high", "spear_low"]
 const PER_MAN := 16  # numbers in a MultiMesh buffer: 12 "transform", 4 custom
 
 var clock_scale := 1.0  # how fast legs and swords move
@@ -64,17 +45,17 @@ var clock_scale := 1.0  # how fast legs and swords move
 var _field: Field
 var _reach: Array = []
 var _sides := PackedInt32Array()
-var _models: Array[SoldierModel] = [LEGIONARY, LEGIONARY]
+var _kinds: Array[Dictionary] = []  # each man's entry in Troops.KINDS
+var _corps := PackedByteArray()  # which of these each man is drawn with:
+var _models: Array[SoldierModel] = []  # one for each model on each side
 var _state := PackedInt32Array()
 var _clip: Array[String] = []
-var _hands := PackedByteArray()  # PILUM, SWORD or EMPTY
+var _hands := PackedByteArray()  # PILUM, SWORD or LOWERED
 var _calm := PackedFloat32Array()  # seconds since an enemy was near
-var _spears := PackedByteArray()  # 1: a tribesman with a spear, not an axe
-var _tribal: Array[bool] = [false, false]
 var _luck := PackedFloat32Array()
 var _men := PackedFloat32Array()  # PER_MAN numbers each, as the shader wants them
 var _paints: Array[ShaderMaterial] = []
-var _groups: Array[MultiMesh] = []  # LEVELS for side 0, then for side 1
+var _groups: Array[MultiMesh] = []  # LEVELS for each of `_models`
 var _share := 1.0
 var _elapsed := 0.0
 var _since_sort := 0.0
@@ -85,9 +66,7 @@ func build(welcome: Dictionary, field: Field, quality: int) -> void:
 	_reach = REACH[quality]
 	_sides = PackedInt32Array(welcome.sides)
 	var centuries: Array = welcome.get("centuries", [])
-	for side in 2:
-		_tribal[side] = welcome.get("factions", ["", ""])[side] == "tribal_warband"
-		_models[side] = load(VIKING) if _tribal[side] else LEGIONARY
+	var troops: Array = welcome.get("troops", [])
 	var count := _sides.size()
 	_state.resize(count)
 	_state.fill(-1)
@@ -96,11 +75,14 @@ func build(welcome: Dictionary, field: Field, quality: int) -> void:
 	_hands.resize(count)
 	_calm.resize(count)
 	_calm.fill(CALM_S * 2)
-	_spears.resize(count)
+	_kinds.resize(count)
+	_corps.resize(count)
 	_luck.resize(count)
 	_men.resize(count * PER_MAN)
 	var last := -1
 	var place := 0  # in his Century
+	var corps := {}  # side and model -> its number
+	var sizes: Array[int] = []
 	for i in count:
 		_luck[i] = randf()
 		_men[i * PER_MAN + 12] = _luck[i]
@@ -108,39 +90,54 @@ func build(welcome: Dictionary, field: Field, quality: int) -> void:
 		if century != last:
 			last = century
 			place = 0
-		var kind := _tribesman(place) if _tribal[_sides[i]] else _roman(place)
-		_men[i * PER_MAN + 14] = kind + (century % 4) * 128
-		if _tribal[_sides[i]]:
-			_hands[i] = EMPTY
-			_spears[i] = 1 if kind & wears([SoldierModel.Part.SPEAR]) else 0
+		var tribal: bool = welcome.get("factions", ["", ""])[_sides[i]] == "tribal_warband"
+		var man := Troops.member(tribal, troops[i] if troops else "", place)
+		_kinds[i] = Troops.KINDS[man[0]]
+		_men[i * PER_MAN + 14] = man[1] + (century % 4) * 128
+		_hands[i] = _kinds[i].get("starts", PILUM)
 		place += 1
-	for side in 2:
-		var model := _models[side]
-		var paint := paint_for(model, "tribal" if _tribal[side] else "blue" if side else "red")
-		_paints.append(paint)
-		var shade := ShaderMaterial.new()
-		shade.shader = preload("res://shaders/shade.gdshader")
-		shade.render_priority = -1  # under the blood
-		shade.set_shader_parameter("fall_row", float(model.clips.fall[0]))
-		shade.set_shader_parameter("cast", quality == 0)
-		field.show_lie(shade)
-		_paints.append(shade)
-		for level in LEVELS:
-			var group := MultiMesh.new()
-			group.transform_format = MultiMesh.TRANSFORM_3D
-			group.use_custom_data = true
-			group.mesh = _with_shade(model.meshes[level], paint, shade)
-			group.instance_count = _sides.count(side)
-			group.visible_instance_count = 0
-			var shown := MultiMeshInstance3D.new()
-			shown.multimesh = group
-			shown.custom_aabb = AABB(Vector3(-900, -20, -900), Vector3(1800, 100, 1800))
-			add_child(shown)
-			_groups.append(group)
+		var key := [_sides[i], _kinds[i].model]
+		if not corps.has(key):
+			corps[key] = corps.size()
+			_models.append(load(_kinds[i].model))
+			sizes.append(0)
+		_corps[i] = corps[key]
+		sizes[corps[key]] += 1
+	for key: Array in corps:
+		var tribal: bool = welcome.get("factions", ["", ""])[key[0]] == "tribal_warband"
+		_add_corps(_models[corps[key]], "tribal" if tribal else "blue" if key[0] else "red", sizes[corps[key]], quality)
+
+
+func _add_corps(model: SoldierModel, look: String, men: int, quality: int) -> void:
+	var paints: Array[Material] = []  # for each surface of the model, then for the shade
+	if model.mounted:
+		paints.append(Horse.paint_for_many(model, LOOKS[look].cloths[0]))
+	paints.append(paint_for(model, look))
+	var shade := ShaderMaterial.new()
+	shade.shader = preload("res://shaders/shade.gdshader")
+	shade.render_priority = -1  # under the blood
+	shade.set_shader_parameter("fall_row", float(model.clips.fall[0]))
+	shade.set_shader_parameter("cast", quality == 0)
+	shade.set_shader_parameter("bulk", 1.9 if model.mounted else 1.0)
+	_field.show_lie(shade)
+	paints.append(shade)
+	_paints.append_array(paints)
+	for level in LEVELS:
+		var group := MultiMesh.new()
+		group.transform_format = MultiMesh.TRANSFORM_3D
+		group.use_custom_data = true
+		group.mesh = _with_shade(model.meshes[level], paints)
+		group.instance_count = men
+		group.visible_instance_count = 0
+		var shown := MultiMeshInstance3D.new()
+		shown.multimesh = group
+		shown.custom_aabb = AABB(Vector3(-900, -20, -900), Vector3(1800, 100, 1800))
+		add_child(shown)
+		_groups.append(group)
 
 
 ## The soldier plus a flat square for the dark patch under him.
-func _with_shade(man: ArrayMesh, paint: Material, shade: Material) -> ArrayMesh:
+func _with_shade(man: ArrayMesh, paints: Array[Material]) -> ArrayMesh:
 	var both: ArrayMesh = man.duplicate()
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -149,9 +146,8 @@ func _with_shade(man: ArrayMesh, paint: Material, shade: Material) -> ArrayMesh:
 	])
 	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
 	both.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	for i in both.get_surface_count() - 1:
-		both.surface_set_material(i, paint)
-	both.surface_set_material(both.get_surface_count() - 1, shade)
+	for i in both.get_surface_count():
+		both.surface_set_material(i, paints[i])
 	return both
 
 
@@ -167,33 +163,7 @@ static func paint_for(model: SoldierModel, look: String) -> ShaderMaterial:
 
 
 static func wears(parts: Array) -> int:
-	var kind := 0
-	for part: int in parts:
-		kind |= 1 << (part - 1)
-	return kind
-
-
-## `place`: his number in the Century. The first stands at the front corner.
-static func _roman(place: int) -> int:
-	const Part := SoldierModel.Part
-	if place == 0:
-		return wears([Part.HELMET, Part.CREST_WIDE, Part.CLOAK])  # the centurion
-	if place == 1:
-		return wears([Part.HELMET, Part.CREST_LONG])  # his optio
-	var luck := randf()
-	if luck < 0.08:
-		return 0  # bare-headed
-	return wears([Part.HELMET, Part.CREST_LONG]) if luck < 0.12 else wears([Part.HELMET])
-
-
-static func _tribesman(_place: int) -> int:
-	const Part := SoldierModel.Part
-	var parts := [Part.SPEAR if randf() < 0.5 else Part.AXE]
-	if randf() < 0.6:
-		parts.append(Part.HELMET)
-	if randf() < 0.55:
-		parts.append(Part.FUR)
-	return wears(parts)
+	return Troops.wears(parts)
 
 
 func share_of_step() -> float:
@@ -303,22 +273,14 @@ func _look_out(table: PackedFloat32Array, seconds: float) -> void:
 			_calm[i] = 0.0
 		elif state != ROUTING:
 			_calm[i] += seconds
-		# Nobody stops running to put his sword away, or to draw it.
+		# How he holds it only matters again once he stops running.
 		if _hands[i] != PILUM and state != ROUTING:
-			_hands[i] = SWORD if _calm[i] < CALM_S * (1.0 + _luck[i]) else EMPTY
-
-
-## The clip for "stand", "walk" and so on, with what he has in his hands.
-func _move(i: int, move: String) -> String:
-	if not _tribal[_sides[i]]:
-		return MOVES[_hands[i]][move]
-	if _hands[i] == EMPTY and move in ["stand", "walk"]:
-		return "idle" if move == "stand" else "walk"
-	return (MOVES_SPEAR if _spears[i] else MOVES_AXE)[move]
+			_hands[i] = SWORD if _calm[i] < CALM_S * (1.0 + _luck[i]) else LOWERED
 
 
 func _choose_clip(i: int, was: int, speed: float) -> void:
 	var clip := _clip[i]
+	var kind := _kinds[i]
 	var luck := _luck[i]
 	var at := i * PER_MAN
 	var pace := 1.0
@@ -331,33 +293,30 @@ func _choose_clip(i: int, was: int, speed: float) -> void:
 		ROUTING:
 			move = "flee" if speed > 2.6 else "jog"
 		THROWING:
-			clip = "throw"
+			clip = kind.missile
+			if clip == "loose" and (finished or _clip[i] != clip):
+				move = "stand"  # until his next arrow: see shoot
 		MELEE:
-			if was != MELEE or (finished if clip in ONCE else randf() < 0.3):
-				var blows := FIGHTING
-				if _tribal[_sides[i]]:
-					blows = FIGHTING_SPEAR if _spears[i] else FIGHTING_AXE
-				clip = blows.pick_random()
-				if clip == _clip[i] and clip in ONCE:
+			if kind.gaits == Troops.MOUNTED and speed > 1.5:  # riding through them
+				move = _gait(kind, speed)
+			elif was != MELEE or (finished if clip in Troops.ONCE else randf() < 0.3):
+				clip = kind.blows.pick_random()
+				if clip == _clip[i] and clip in Troops.ONCE:
 					_play(i, clip)  # the same swing again, from the top
 			pace = 0.65 + 0.35 * luck
 		_:
-			if clip in ONCE and not finished and speed < 1.5:
+			if clip in Troops.ONCE and not finished and speed < 1.5:
 				pass
-			elif speed > 2.6:
-				move = "run"
-			elif speed > 1.9:
-				move = "jog"
-			elif speed > 0.25:
-				move = "walk"
+			elif _gait(kind, speed):
+				move = _gait(kind, speed)
 			elif _state[i] == RALLYING:
 				move = "winded"
 				pace = 0.85 + 0.3 * luck
 			else:
 				move = "stand"
 	if move:
-		clip = _move(i, move)
-		var suits: float = PACES[int(_tribal[_sides[i]])].get(move, 0.0)
+		clip = kind.moves[_hands[i]][move]
+		var suits: float = kind.paces.get(move, 0.0)
 		if suits:
 			pace = clampf(speed / suits, 0.7 if _state[i] == ROUTING else 0.5, 1.8)
 	_men[at + 11] = pace * FPS * clock_scale
@@ -365,16 +324,44 @@ func _choose_clip(i: int, was: int, speed: float) -> void:
 		_play(i, clip)
 
 
+func _gait(kind: Dictionary, speed: float) -> String:
+	for gait: Array in kind.gaits:
+		if speed > gait[0]:
+			return gait[1]
+	return ""
+
+
+## He looses an arrow, if he's an archer. Returns how many seconds from now it
+## leaves the string; `wait` is before he starts.
+func shoot(i: int, wait: float) -> float:
+	if _kinds[i].missile != "loose" or _state[i] == DEAD:
+		return wait
+	var at := i * PER_MAN
+	_play(i, "loose")
+	_men[at + 11] = FPS * clock_scale
+	_men[at + 10] = -wait * _men[at + 11]  # the shader holds the first frame until then
+	return wait + Troops.LOOSED_S / clock_scale
+
+
+func is_archer(i: int) -> bool:
+	return _kinds[i].missile == "loose"
+
+
+## How much higher than a man on foot he is.
+func raised(i: int) -> float:
+	return 0.75 if _kinds[i].gaits == Troops.MOUNTED and _state[i] != DEAD else 0.0
+
+
 func _play(i: int, clip: String) -> void:
 	var at := i * PER_MAN
 	if _clip[i]:  # blend from the pose he's in
 		var count := absf(_men[at + 9])
-		var frame := _men[at + 10]
+		var frame := maxf(_men[at + 10], 0.0)
 		frame = minf(frame, count - 1.0) if _men[at + 9] < 0 else fmod(frame, count)
 		_men[at + 15] = _men[at + 8] + floorf(frame) + 1.0
 	_clip[i] = clip
-	var row: Array = _models[_sides[i]].clips[clip]
-	var once := clip in ONCE
+	var row: Array = _models[_corps[i]].clips[clip]
+	var once := clip in Troops.ONCE
 	_men[at + 8] = row[0]
 	_men[at + 9] = -row[1] if once else row[1]
 	_men[at + 10] = 0.0 if once else _luck[i] * row[1]
@@ -422,7 +409,7 @@ func _sort(eye: Vector3) -> void:
 		var at := i * PER_MAN
 		var gap := eye.distance_squared_to(Vector3(_men[at + 4], _men[at + 5], _men[at + 6]))
 		var level := 0 if gap < near else 1 if gap < middle else 2
-		buffers[_sides[i] * LEVELS + level].append_array(_men.slice(at, at + PER_MAN))
+		buffers[_corps[i] * LEVELS + level].append_array(_men.slice(at, at + PER_MAN))
 	for i in _groups.size():
 		var group := _groups[i]
 		group.visible_instance_count = buffers[i].size() / PER_MAN

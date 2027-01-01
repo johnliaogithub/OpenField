@@ -31,6 +31,9 @@ is safe; renaming or removing one isn't.
   `headquarters`, `seconds_per_step`, `officers`. `centuries` (one unit number per
   man) and `factions` (config names, player's first) decide how men look:
   `tribal_warband` is drawn as men with axes and spears, anything else as Romans.
+  **Proposed, not sent yet:** `troops`, one name per man in the order of `sides`:
+  `legionary`, `archer`, `triarius` or `cavalry`. Without it, or with a name that
+  army has no model for, he's drawn as his faction's ordinary man.
 - `step`, once per simulated second:
   - `soldiers`: base64 of float32, four per man: x, y, state, facing. State: 0
     forming, 1 advancing, 2 throwing, 3 melee, 4 running away, 5 dead, 6 unseen,
@@ -133,7 +136,9 @@ For the window to do:
 
 - **Play again** from the end screen: the Game session restarts the battle, Visuals
   adds the button. Needs a new message from the window.
-- **Cavalry**, after the MVP: a horse and rider in the same style as the legionary.
+- **Archers, triarii and cavalry**: drawn and ready (`game/troops.gd`), but no battle
+  has them until John decides how they fight. A horse is about 2.5 m long and 1 m
+  wide, so riders need more room than men on foot.
 - Leftovers in `game/art/soldiers/`: the Knight and Rogue textures, and the line
   about them in `CREDITS.txt`. The models are gone.
 
@@ -145,11 +150,16 @@ Background: `docs/command.md` (how the game works), `docs/decisions.md` (why),
 Newest first: date, who, what the other one needs to know. Delete it once dealt with.
 
 - 2026-12-31, Visuals: `welcome` gained `centuries` and `factions` (see above). A
-  new faction needs a look in `game/army.gd`, or it's drawn as Romans. The horse
-  and rider in `game/horse.gd` are ready for cavalry, a few at a time: hundreds
-  would need drawing the way soldiers are.
+  new faction needs a look in `game/army.gd` and men in `game/troops.gd`, or it's
+  drawn as Romans.
+- 2026-12-31, Visuals: how the new troops read your states. Archers: state 2 is a
+  bow at the ready, and each event of kind 2 makes that man loose one arrow; a full
+  shot and reload takes 2.6 s. In state 3 they use swords. Triarii kneel in state 0
+  until an enemy is within about 25 m. Cavalry walk, trot above 2.2 m/s and gallop
+  above 5.5; in state 3 they stab when still and ride with the spear level when
+  moving.
 - 2026-12-31, Visuals: a new soldier state needs a line in `army.gd` (`_choose_clip`)
-  and a number in `WEAR` in `field.gd`. What a man holds (javelin, sword, nothing) is
+  and a number in `WEAR` in `field.gd`. What a man holds (javelin, sword up, sword low) is
   worked out in `army.gd` from his states and how near the enemy is; Python isn't
   asked. Leg speed follows real speed, so men who flee at 1.4 m/s look slow.
 - 2026-12-31, Visuals: the first-person window works against your Python side,

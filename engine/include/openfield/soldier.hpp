@@ -105,11 +105,13 @@ struct Soldier {
   // and whether he's still on his way back to the ranks after that.
   float rallyTime = 0.0f;
   bool returning = false;
+  float startledTime = 0.0f;  // seconds he keeps running after an enemy ended his rest
 
   // Seconds left in which his first blow still carries the weight of a charge.
   float momentum = 0.0f;
 
-  // For a class with looseReach: the enemy he has left the ranks for.
+  // The enemy he has left the ranks for (pursuing, or a class with looseReach), or turned on
+  // while rallying.
   SoldierId quarry = kInvalidSoldier;
 };
 
